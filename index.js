@@ -38,8 +38,7 @@ const REQUIRED_STATUS_TEXT = "prince is the goat";
 const BUYER_COLOR = 0xFFFFFF;
 const REGULAR_COLOR = 0x2B2D31; 
 const BLURPLE = 0x5865F2;
-const CLEAN_BY_PRINCE_HEADER = "-- Clean by Prince Bot
-";
+const CLEAN_BY_PRINCE_HEADER = "-- Clean by Prince Bot";
 const RENAME_BY_PRINCE_HEADER = "-- Rename by Prince Bot | .gg/freesource"; 
 const GRAY_COLOR = 0x99AAB5; 
 const PORT = Number(process.env.PORT) || 10000;
