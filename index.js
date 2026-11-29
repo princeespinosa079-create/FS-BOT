@@ -38,7 +38,7 @@ const REQUIRED_STATUS_TEXT = "prince is the goat";
 const BUYER_COLOR = 0xFFFFFF;
 const REGULAR_COLOR = 0x2B2D31; 
 const BLURPLE = 0x5865F2;
-const CLEAN_BY_PRINCE_HEADER = "-- Clean by Prince Bot";
+const CLEAN_BY_PRINCE_HEADER = "-- Clean by Prince Bot | .gg/freesource";
 const RENAME_BY_PRINCE_HEADER = "-- Rename by Prince Bot | .gg/freesource"; 
 const GRAY_COLOR = 0x99AAB5; 
 const PORT = Number(process.env.PORT) || 10000;
@@ -3039,52 +3039,6 @@ async function getFreshUrl(file) {
   return null;
 }
 
-async function filterAvailableFinderFiles(files, maxCheck = 60) {
-  const list = Array.isArray(files) ? files : [];
-  const out = [];
-  const seen = new Set();
-  for (const file of list) {
-    if (out.length >= maxCheck) break;
-    if (!file || seen.has(file.id)) continue;
-    if (Number(file.size || 0) === 36) {
-      library.files = library.files.filter(f => f.id !== file.id);
-      continue;
-    }
-    try {
-      // Quick HEAD on stored URL
-      let ok = false;
-      const tryUrl = file.url;
-      if (tryUrl) {
-        try {
-          const res = await fetch(tryUrl, { method: "HEAD", redirect: "follow" });
-          const len = Number(res.headers.get("content-length") || 0);
-          if (res.ok && len !== 36) {
-            if (len > 0) file.size = len;
-            ok = true;
-          }
-        } catch {}
-      }
-      if (!ok) {
-        const fresh = await getFreshUrl(file);
-        if (!fresh) continue;
-        const updated = library.files.find(f => f.id === file.id) ||
-          library.files.find(f => normalize(f.filename) === normalize(file.filename) && Number(f.size || 0) !== 36);
-        if (!updated || Number(updated.size || 0) === 36) continue;
-        if (seen.has(updated.id)) continue;
-        seen.add(updated.id);
-        out.push(updated);
-        continue;
-      }
-      seen.add(file.id);
-      out.push(file);
-    } catch {
-      continue;
-    }
-  }
-  try { saveLibrary(); } catch {}
-  return out;
-}
-
 function findFiles(query) {
   query = normalize(query);
   if (!query) return [];
@@ -3093,6 +3047,8 @@ function findFiles(query) {
   purgeUnavailableFromLibrary();
   return library.files
     .filter(file => {
+      if (Number(file.size || 0) === 36) return false;
+      if (!file.url && !file.channelId) return false;
       const name = normalize(file.filename);
       // token must appear as a whole word (space-bounded): "jet" → "jet hub", not "projectile"
       const hasTok = (tok) => {
@@ -7520,13 +7476,7 @@ if (/^\.clean(?:\s|$)/i.test(txt)) {
     }
     const query = txt.slice(5).trim();
     if (!query) { replyUser(msg, "❌ usage: `.find <file name>`.").catch(() => {}); return; }
-    let results = findFiles(query);
-    if (!results.length) { replyUser(msg, "❌ no found.").catch(() => {}); return; }
-    try {
-      results = await filterAvailableFinderFiles(results, 80);
-    } catch (e) {
-      console.warn("⚠️ finder filter:", e.message);
-    }
+    const results = findFiles(query);
     if (!results.length) { replyUser(msg, "❌ no found.").catch(() => {}); return; }
     const isBuyerUser = perm.isBuyer;
     const perPage = 8; const totalPages = Math.ceil(results.length / perPage);
