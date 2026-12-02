@@ -5025,6 +5025,72 @@ const commands = [
     .addStringOption(o => o.setName("url").setDescription("TikTok or media URL.").setRequired(true))
     .toJSON()
 ].map(c => c);
+
+function proxyMsgFromInteraction(interaction, content) {
+  const map = new Map();
+  try {
+    for (const name of ["file", "attachment", "image"]) {
+      let a = null;
+      try { a = interaction.options?.getAttachment?.(name); } catch {}
+      if (a) map.set(String(a.id || name), a);
+    }
+  } catch {}
+  return {
+    author: interaction.user,
+    member: interaction.member || null,
+    guild: interaction.guild || null,
+    channel: interaction.channel,
+    channelId: interaction.channelId,
+    guildId: interaction.guildId,
+    id: null,
+    content: String(content || ""),
+    attachments: {
+      size: map.size,
+      values: () => map.values(),
+      get: (k) => map.get(k)
+    },
+    reference: null,
+    _interaction: interaction,
+    reply: async (opts) => {
+      try {
+        if (interaction.deferred || interaction.replied) return await interaction.followUp({ ...opts, ephemeral: false });
+        return await interaction.reply({ ...opts, ephemeral: false });
+      } catch {
+        try { return await interaction.channel?.send?.(opts); } catch { return null; }
+      }
+    }
+  };
+}
+
+async function resolveAnyMediaUrl(pageUrl) {
+  const u = String(pageUrl || "").trim();
+  if (!u) return null;
+  try {
+    if (/tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com/i.test(u)) {
+      const hit = await resolveTikTokMedia(u).catch(() => null);
+      if (hit?.url) return hit;
+    }
+  } catch {}
+  try {
+    const cobalt = await resolveCobaltMedia(u).catch(() => null);
+    if (cobalt?.url) return cobalt;
+  } catch {}
+  try {
+    if (/tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com/i.test(u)) {
+      const hit2 = await resolveTikTokMedia(u).catch(() => null);
+      if (hit2?.url) return hit2;
+    }
+  } catch {}
+  if (/\.(mp4|webm|mov|mkv|mp3|m4a|wav|png|jpe?g|webp|gif)(\?|$)/i.test(u)) {
+    return { url: u, type: "File" };
+  }
+  try {
+    const cobalt2 = await resolveCobaltMedia(u).catch(() => null);
+    if (cobalt2?.url) return cobalt2;
+  } catch {}
+  return null;
+}
+
 async function registerCommands() {
   if (registering) return;
   registering = true;
