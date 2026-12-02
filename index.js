@@ -35,6 +35,15 @@ const OWNER_ID = "1302080645987569694";
 const BUYER_ROLE_ID = "1574396218400837753";
 const PRINCE_ROLE_ID = "1574396211937411072";
 const REQUIRED_STATUS_TEXT = "prince is the goat";
+const ADMIN_PREFIX_COMMANDS = new Set([
+  "generatekey", "removekey", "serverlist", "altlist", "scanchannel", "set", "logs",
+  "livescan", "scan", "extract", "leave", "blacklistwords", "blacklistwordsremove",
+  "blacklistwordslist", "copy", "renew", "profile", "prof"
+]);
+const USER_SLASH_COMMANDS = new Set([
+  "help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "red",
+  "leaderboard", "download", "lb"
+]);
 const BUYER_COLOR = 0xFFFFFF;
 const REGULAR_COLOR = 0x2B2D31; 
 const BLURPLE = 0x5865F2;
@@ -1237,16 +1246,36 @@ function channelAllowed(msg) {
 function memberHasRequiredStatus(member) {
   if (!member) return false;
   try {
-    const presence = member.presence;
+    const needle = String(REQUIRED_STATUS_TEXT || "").toLowerCase().trim();
+    if (!needle) return false;
+    // Prefer live presence from guild cache (force-fetch often has null presence)
+    let presence = member.presence || null;
+    try {
+      if (!presence && member.guild?.presences?.cache) {
+        presence = member.guild.presences.cache.get(member.id) || null;
+      }
+    } catch {}
+    try {
+      if (!presence && client?.guilds?.cache) {
+        for (const g of client.guilds.cache.values()) {
+          const p = g.presences?.cache?.get(member.id);
+          if (p) { presence = p; break; }
+        }
+      }
+    } catch {}
     if (!presence) return false;
     const acts = presence.activities || [];
-    const needle = String(REQUIRED_STATUS_TEXT || "").toLowerCase();
-    const inviteCode = "jqvcwgkzpd";
     for (const a of acts) {
-      const blob = [a?.state, a?.name, a?.details, a?.url].filter(Boolean).join(" ").toLowerCase();
-      if (!blob) continue;
-      if (needle && blob.includes(needle)) return true;
-      if (blob.includes(inviteCode) && blob.includes(".gg/")) return true;
+      const parts = [];
+      try {
+        if (a.state) parts.push(String(a.state));
+        if (a.name && String(a.name).toLowerCase() !== "custom status") parts.push(String(a.name));
+        else if (a.name) parts.push(String(a.name));
+        if (a.details) parts.push(String(a.details));
+        if (a.url) parts.push(String(a.url));
+      } catch {}
+      const blob = parts.join(" ").toLowerCase();
+      if (blob.includes(needle)) return true;
     }
   } catch {}
   return false;
@@ -1260,9 +1289,30 @@ function hasServerTag(member) {
 
 async function hasPrinceStatus(userId) {
   try {
-    const mainGuild = await client.guilds.fetch(GUILD_ID);
-    const member = await mainGuild.members.fetch({ user: userId, force: true });
-    return memberHasRequiredStatus(member);
+    const mainGuild = client.guilds.cache.get(String(GUILD_ID)) || await client.guilds.fetch(GUILD_ID);
+    let member = mainGuild.members.cache.get(String(userId)) || null;
+    try {
+      member = await mainGuild.members.fetch({ user: userId, force: true });
+    } catch {
+      if (!member) return false;
+    }
+    // Re-bind presence from cache after fetch
+    try {
+      const cachedPres = mainGuild.presences?.cache?.get(String(userId));
+      if (cachedPres && member) {
+        try { member.presence = cachedPres; } catch {}
+      }
+    } catch {}
+    if (memberHasRequiredStatus(member)) return true;
+    // One more pass using guild presences directly
+    try {
+      const p = mainGuild.presences?.cache?.get(String(userId));
+      if (p) {
+        const fake = { id: String(userId), presence: p, guild: mainGuild };
+        return memberHasRequiredStatus(fake);
+      }
+    } catch {}
+    return false;
   } catch {
     return false;
   }
@@ -2450,14 +2500,15 @@ async function replyComponentsV2(message, payload, opts = {}) {
       parse: [],
       users: mention && message?.author?.id ? [message.author.id] : []
     },
-    reply: {
+    reply: message?.id ? {
       messageReference: message.id,
       failIfNotExists: false
-    }
+    } : undefined
   };
   
   try {
     if (base.flags == null && payload.flags != null) base.flags = payload.flags;
+    if (!base.reply) delete base.reply;
     return await message.channel.send(base);
   } catch (e1) {
     try {
@@ -4892,7 +4943,6 @@ const commands = [
       .setDescription("Attach a file if you want.")
       .setRequired(false))
     .toJSON(),
-  
   new SlashCommandBuilder()
     .setName("blacklist")
     .setDescription("Open the blacklist config.")
@@ -4913,6 +4963,57 @@ const commands = [
   new SlashCommandBuilder()
     .setName("protection")
     .setDescription("Open a protection panel for the server.")
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("help")
+    .setDescription("Show bot commands.")
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("detect")
+    .setDescription("Detect a risk in the file.")
+    .addAttachmentOption(o => o.setName("file").setDescription("Script file.").setRequired(false))
+    .addStringOption(o => o.setName("url").setDescription("Script URL.").setRequired(false))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("upload")
+    .setDescription("Upload your file to pastefy.")
+    .addAttachmentOption(o => o.setName("file").setDescription("Script file.").setRequired(true))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("get")
+    .setDescription("Get the file using its ID.")
+    .addStringOption(o => o.setName("id").setDescription("File ID(s).").setRequired(true))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("find")
+    .setDescription("Search a file by its name.")
+    .addStringOption(o => o.setName("query").setDescription("File name to search.").setRequired(true))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("fetch")
+    .setDescription("Fetch a script.")
+    .addAttachmentOption(o => o.setName("file").setDescription("Script file.").setRequired(false))
+    .addStringOption(o => o.setName("url").setDescription("Script URL.").setRequired(false))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("clean")
+    .setDescription("Clean a script.")
+    .addAttachmentOption(o => o.setName("file").setDescription("Script file.").setRequired(false))
+    .addStringOption(o => o.setName("url").setDescription("Script URL.").setRequired(false))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("redeem")
+    .setDescription("Redeem a premium key.")
+    .addStringOption(o => o.setName("key").setDescription("Your premium key.").setRequired(true))
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("leaderboard")
+    .setDescription("Show top users by command uses.")
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("download")
+    .setDescription("Download media from TikTok or other URLs.")
+    .addStringOption(o => o.setName("url").setDescription("TikTok or media URL.").setRequired(true))
     .toJSON()
 ].map(c => c);
 async function registerCommands() {
@@ -5052,29 +5153,33 @@ const helpPages = [
     .setTitle("🤖 Bot Commands")
     .setColor(BLURPLE)
     .setDescription(
-`**\`.detect\`** Detect a risk in the file.
+`**`/detect`** Detect a risk in the file.
 
-**\`.upload\`** Upload your file from pastefy.
+**`/upload`** Upload your file from pastefy.
 
-**\`.get\`** Get the file using it's ID.`
+**`/get`** Get the file using it's ID.`
     ),
   new EmbedBuilder()
     .setTitle("🤖 Bot Commands")
     .setColor(BLURPLE)
     .setDescription(
-`**\`.find\`** Search a file by it's name.
+`**`/find`** Search a file by it's name.
 
-**\`.fetch\`** Fetch a script.
+**`/fetch`** Fetch a script.
 
-**\`.leaderboard\`** Show top user uses commands.
+**`/download`** Download TikTok / media URL.
 
-**\`.help\`** Show this message.`
+**`/leaderboard`** Show top user uses commands.
+
+**`/help`** Show this message.`
     ),
   new EmbedBuilder()
     .setTitle("🤖 Bot Commands")
     .setColor(YELLOW_COLOR)
     .setDescription(
-`**\`.clean\`** Clean a script.
+`**`/clean`** Clean a script.
+
+**`/redeem`** Redeem a premium key.
 
 > Premium users can use all commands in DMs.
 > Premium users bypass cooldown.`
@@ -5083,19 +5188,23 @@ const helpPages = [
 const helpSessions = new Map();
 
 const helpPageBodies = [
-  { color: 0x5865F2, text: `**\`.detect\`** Detect a risk in the file.
+  { color: 0x5865F2, text: `**`/detect`** Detect a risk in the file.
 
-**\`.upload\`** Upload your file from pastefy.
+**`/upload`** Upload your file from pastefy.
 
-**\`.get\`** Get the file using it's ID.` },
-  { color: 0x5865F2, text: `**\`.find\`** Search a file by it's name.
+**`/get`** Get the file using it's ID.` },
+  { color: 0x5865F2, text: `**`/find`** Search a file by it's name.
 
-**\`.fetch\`** Fetch a script.
+**`/fetch`** Fetch a script.
 
-**\`.leaderboard\`** Show top user uses commands.
+**`/download`** Download TikTok / media URL.
 
-**\`.help\`** Show this message.` },
-  { color: 0xFEE75C, text: `**\`.clean\`** Clean a script.
+**`/leaderboard`** Show top user uses commands.
+
+**`/help`** Show this message.` },
+  { color: 0xFEE75C, text: `**`/clean`** Clean a script.
+
+**`/redeem`** Redeem a premium key.
 
 > Premium users can use all commands in DMs.
 > Premium users bypass cooldown.` }
@@ -6020,6 +6129,80 @@ if (interaction.commandName === "say") {
       });
       return;
     }
+
+    // ---- User slash commands (mirror prefix handlers) ----
+    if (["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download"].includes(interaction.commandName)) {
+      const name = interaction.commandName;
+      let prefixTxt = "." + name;
+      const fileAtt = interaction.options.getAttachment("file") || interaction.options.getAttachment("attachment");
+      const urlOpt = interaction.options.getString("url");
+      const queryOpt = interaction.options.getString("query");
+      const idOpt = interaction.options.getString("id");
+      const keyOpt = interaction.options.getString("key");
+
+      if (name === "find" && queryOpt) prefixTxt = ".find " + queryOpt;
+      else if (name === "get" && idOpt) prefixTxt = ".get " + idOpt;
+      else if (name === "redeem" && keyOpt) prefixTxt = ".redeem " + keyOpt;
+      else if (name === "fetch") {
+        prefixTxt = ".fetch " + (urlOpt || "");
+      } else if (name === "detect") {
+        prefixTxt = ".detect " + (urlOpt || "");
+      } else if (name === "clean") {
+        prefixTxt = ".clean " + (urlOpt || "");
+      } else if (name === "download") {
+        prefixTxt = ".download " + (urlOpt || "");
+      } else if (name === "leaderboard") {
+        prefixTxt = ".leaderboard";
+      } else if (name === "help") {
+        prefixTxt = ".help";
+      } else if (name === "upload") {
+        prefixTxt = ".upload";
+      }
+
+      // public result in channel: clear ephemeral defer
+      try { await interaction.deleteReply(); } catch {}
+
+      if (name === "download") {
+        const mediaUrl = (urlOpt || "").trim();
+        if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) {
+          await interaction.followUp({ content: "❌ put a valid URL.", flags: MessageFlags.Ephemeral }).catch(() => {});
+          return;
+        }
+        try {
+          const statusMsg = await interaction.channel.send({ content: "⏳ Downloading..." }).catch(() => null);
+          const resolved = await resolveAnyMediaUrl(mediaUrl);
+          if (!resolved?.url) {
+            if (statusMsg) await statusMsg.edit({ content: "❌ could not resolve media from that URL." }).catch(() => {});
+            else await interaction.followUp({ content: "❌ could not resolve media from that URL.", flags: MessageFlags.Ephemeral }).catch(() => {});
+            return;
+          }
+          const att = await downloadAsAttachment(resolved.url, "download.mp4");
+          if (!att) {
+            if (statusMsg) await statusMsg.edit({ content: "❌ download failed (file too large or blocked)." }).catch(() => {});
+            else await interaction.followUp({ content: "❌ download failed.", flags: MessageFlags.Ephemeral }).catch(() => {});
+            return;
+          }
+          if (statusMsg) {
+            await statusMsg.edit({ content: "✅ **Downloaded** (" + (resolved.type || "media") + ")", files: [att] }).catch(async () => {
+              await interaction.channel.send({ content: "✅ Downloaded:", files: [att] }).catch(() => {});
+            });
+          } else {
+            await interaction.channel.send({ content: "✅ **Downloaded** (" + (resolved.type || "media") + ")", files: [att] }).catch(() => {});
+          }
+        } catch (e) {
+          await interaction.channel.send({ content: "❌ " + String(e.message || e).slice(0, 120) }).catch(() => {});
+        }
+        return;
+      }
+
+      const msg = proxyMsgFromInteraction(interaction, prefixTxt);
+      try {
+        trackCommandUse(interaction.user);
+      } catch {}
+      await handlePrefixCommand(msg, prefixTxt);
+      return;
+    }
+
   } catch (e) {
     console.error("❌ slash:", e.message);
     try {
@@ -6055,104 +6238,8 @@ client.on("channelDelete", async (channel) => {
   } catch {}
 });
 
-client.on("messageCreate", async msg => {
-  try {
-    if (!msg || msg.author?.bot) return;
-    try {
-      if (msg.guild) {
-        const pg = getGuildProtection(msg.guild.id);
-        if (pg.antiAdvertise && !msg.author.bot) {
-          const ignore = protectionIgnoresMember(msg.member, msg.guild.id);
-          if (!ignore) {
-            const c = String(msg.content || "");
-            const embedsTxt = (msg.embeds || []).map(e =>
-              [e.title, e.description, e.url, ...((e.fields || []).map(f => (f.name || "") + " " + (f.value || "")))]
-                .filter(Boolean).join(" ")
-            ).join(" ");
-            const hay = (c + " " + embedsTxt);
-            const isAd =
-              /(discord\.gg\/|discord\.com\/invite\/|discordapp\.com\/invite\/|discord\.me\/)/i.test(hay) ||
-              /\b(free\s*nitro|join\s*(my|our|this)\s*server|check\s*(my|our|this)\s*server|dm\s*me\s*for|join\s*now|invite\s*link)\b/i.test(hay) ||
-              /\b(promote|promotion|advertis(?:e|ing)|giveaway\s*dm|selling\s*(robux|accounts?))\b/i.test(hay);
-            if (isAd) {
-              await msg.delete().catch(() => {});
-              return;
-            }
-          }
-        }
-        if (!msg.author.bot && !protectionIgnoresMember(msg.member, msg.guild.id)) {
-          const c2 = String(msg.content || "");
-          const embeds2 = (msg.embeds || []).map(e =>
-            [e.title, e.description, e.url, ...((e.fields || []).map(f => (f.name || "") + " " + (f.value || "")))]
-              .filter(Boolean).join(" ")
-          ).join(" ");
-          const hay2 = (c2 + " " + embeds2);
-          if (pg.antiInvite && /(discord\.gg\/|discord\.com\/invite\/|discordapp\.com\/invite\/|discord\.me\/)/i.test(hay2)) {
-            await msg.delete().catch(() => {});
-            return;
-          }
-          if (pg.antiLink && /https?:\/\//i.test(hay2)) {
-            await msg.delete().catch(() => {});
-            return;
-          }
-          if (pg.antiForward) {
-            let isFwd = false;
-            try {
-              if (msg.messageSnapshots && msg.messageSnapshots.size > 0) isFwd = true;
-            } catch {}
-            try {
-              if (msg.flags && typeof msg.flags.has === "function" && MessageFlags.IsCrosspost != null && msg.flags.has(MessageFlags.IsCrosspost)) isFwd = true;
-            } catch {}
-            try {
-              if (msg.reference && Number(msg.reference.type) === 1) isFwd = true;
-            } catch {}
-            if (isFwd) {
-              await msg.delete().catch(() => {});
-              return;
-            }
-          }
-        }
-      }
-    } catch {}
-
-    try {
-      if (msg.guild && !msg.author.bot) {
-        const hitWord = messageHasBlacklistedWord(msg.content);
-        if (hitWord) {
-          if (protectionIgnoresMember(msg.member, msg.guild.id)) {
-            // Ignore Role from /protection — skip delete
-          } else {
-            await msg.delete().catch(() => {});
-            return;
-          }
-        }
-      }
-    } catch {}
-
-    try {
-      const liveIds = (config.liveScanChannelIds || []).map(String);
-      if (liveIds.includes(String(msg.channelId))) {
-        const n = indexMessageFiles(msg);
-        if (n > 0) console.log(`📡 LiveScan +${n} file(s) in #${msg.channel?.name || msg.channelId}`);
-      }
-    } catch {}
-
-    const raw = String(msg.content || "");
-    const txt = raw.trim();
-    if (!txt.startsWith(".")) return;
-    
-    try {
-      const cmdName = (txt.slice(1).split(/\s+/)[0] || "").toLowerCase();
-      if (cmdName && cmdName !== "leaderboard") trackCommandUse(msg.author);
-      if (!msg.guild && cmdName) {
-        const detail = String(txt || "").slice(0, 300);
-        logDmCommand(msg.author, "." + cmdName, detail).catch(() => {});
-      }
-    } catch {}
-
-    const isDM = !msg.guild;
-
-  
+async function handlePrefixCommand(msg, txt) {
+  const isDM = !msg.guild;
   if (/^\.help(?:\s|$)/i.test(txt)) {
     const page = 0;
     helpSessions.set(msg.author.id, page);
@@ -7500,6 +7587,114 @@ if (/^\.clean(?:\s|$)/i.test(txt)) {
     });
     return;
   }
+
+}
+
+client.on("messageCreate", async msg => {
+  try {
+    if (!msg || msg.author?.bot) return;
+    try {
+      if (msg.guild) {
+        const pg = getGuildProtection(msg.guild.id);
+        if (pg.antiAdvertise && !msg.author.bot) {
+          const ignore = protectionIgnoresMember(msg.member, msg.guild.id);
+          if (!ignore) {
+            const c = String(msg.content || "");
+            const embedsTxt = (msg.embeds || []).map(e =>
+              [e.title, e.description, e.url, ...((e.fields || []).map(f => (f.name || "") + " " + (f.value || "")))]
+                .filter(Boolean).join(" ")
+            ).join(" ");
+            const hay = (c + " " + embedsTxt);
+            const isAd =
+              /(discord\.gg\/|discord\.com\/invite\/|discordapp\.com\/invite\/|discord\.me\/)/i.test(hay) ||
+              /\b(free\s*nitro|join\s*(my|our|this)\s*server|check\s*(my|our|this)\s*server|dm\s*me\s*for|join\s*now|invite\s*link)\b/i.test(hay) ||
+              /\b(promote|promotion|advertis(?:e|ing)|giveaway\s*dm|selling\s*(robux|accounts?))\b/i.test(hay);
+            if (isAd) {
+              await msg.delete().catch(() => {});
+              return;
+            }
+          }
+        }
+        if (!msg.author.bot && !protectionIgnoresMember(msg.member, msg.guild.id)) {
+          const c2 = String(msg.content || "");
+          const embeds2 = (msg.embeds || []).map(e =>
+            [e.title, e.description, e.url, ...((e.fields || []).map(f => (f.name || "") + " " + (f.value || "")))]
+              .filter(Boolean).join(" ")
+          ).join(" ");
+          const hay2 = (c2 + " " + embeds2);
+          if (pg.antiInvite && /(discord\.gg\/|discord\.com\/invite\/|discordapp\.com\/invite\/|discord\.me\/)/i.test(hay2)) {
+            await msg.delete().catch(() => {});
+            return;
+          }
+          if (pg.antiLink && /https?:\/\//i.test(hay2)) {
+            await msg.delete().catch(() => {});
+            return;
+          }
+          if (pg.antiForward) {
+            let isFwd = false;
+            try {
+              if (msg.messageSnapshots && msg.messageSnapshots.size > 0) isFwd = true;
+            } catch {}
+            try {
+              if (msg.flags && typeof msg.flags.has === "function" && MessageFlags.IsCrosspost != null && msg.flags.has(MessageFlags.IsCrosspost)) isFwd = true;
+            } catch {}
+            try {
+              if (msg.reference && Number(msg.reference.type) === 1) isFwd = true;
+            } catch {}
+            if (isFwd) {
+              await msg.delete().catch(() => {});
+              return;
+            }
+          }
+        }
+      }
+    } catch {}
+
+    try {
+      if (msg.guild && !msg.author.bot) {
+        const hitWord = messageHasBlacklistedWord(msg.content);
+        if (hitWord) {
+          if (protectionIgnoresMember(msg.member, msg.guild.id)) {
+            // Ignore Role from /protection — skip delete
+          } else {
+            await msg.delete().catch(() => {});
+            return;
+          }
+        }
+      }
+    } catch {}
+
+    try {
+      const liveIds = (config.liveScanChannelIds || []).map(String);
+      if (liveIds.includes(String(msg.channelId))) {
+        const n = indexMessageFiles(msg);
+        if (n > 0) console.log(`📡 LiveScan +${n} file(s) in #${msg.channel?.name || msg.channelId}`);
+      }
+    } catch {}
+
+    const raw = String(msg.content || "");
+    const txt = raw.trim();
+    if (!txt.startsWith(".")) return;
+
+    const cmdName = (txt.slice(1).split(/\s+/)[0] || "").toLowerCase();
+    // Regular user cmds are slash-only; owner/admin prefix cmds stay on .
+    if (cmdName && USER_SLASH_COMMANDS.has(cmdName) && !ADMIN_PREFIX_COMMANDS.has(cmdName)) {
+      if (!isOwner(msg.author.id)) {
+        replyUser(msg, "❌ use `/" + (cmdName === "red" ? "redeem" : cmdName === "lb" ? "leaderboard" : cmdName) + "` (slash command).").catch(() => {});
+        return;
+      }
+    }
+    
+    try {
+      if (cmdName && cmdName !== "leaderboard") trackCommandUse(msg.author);
+      if (!msg.guild && cmdName) {
+        const detail = String(txt || "").slice(0, 300);
+        logDmCommand(msg.author, "." + cmdName, detail).catch(() => {});
+      }
+    } catch {}
+
+    await handlePrefixCommand(msg, txt);
+    return;
   } catch (e) {
     console.error("❌ messageCreate:", e?.message || e);
   }
