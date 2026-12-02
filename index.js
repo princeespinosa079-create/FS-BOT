@@ -5153,33 +5153,33 @@ const helpPages = [
     .setTitle("🤖 Bot Commands")
     .setColor(BLURPLE)
     .setDescription(
-`**`/detect`** Detect a risk in the file.
+`**/detect** Detect a risk in the file.
 
-**`/upload`** Upload your file from pastefy.
+**/upload** Upload your file from pastefy.
 
-**`/get`** Get the file using it's ID.`
+**/get** Get the file using it's ID.`
     ),
   new EmbedBuilder()
     .setTitle("🤖 Bot Commands")
     .setColor(BLURPLE)
     .setDescription(
-`**`/find`** Search a file by it's name.
+`**/find** Search a file by it's name.
 
-**`/fetch`** Fetch a script.
+**/fetch** Fetch a script.
 
-**`/download`** Download TikTok / media URL.
+**/download** Download TikTok / media URL.
 
-**`/leaderboard`** Show top user uses commands.
+**/leaderboard** Show top user uses commands.
 
-**`/help`** Show this message.`
+**/help** Show this message.`
     ),
   new EmbedBuilder()
     .setTitle("🤖 Bot Commands")
     .setColor(YELLOW_COLOR)
     .setDescription(
-`**`/clean`** Clean a script.
+`**/clean** Clean a script.
 
-**`/redeem`** Redeem a premium key.
+**/redeem** Redeem a premium key.
 
 > Premium users can use all commands in DMs.
 > Premium users bypass cooldown.`
@@ -5188,23 +5188,23 @@ const helpPages = [
 const helpSessions = new Map();
 
 const helpPageBodies = [
-  { color: 0x5865F2, text: `**`/detect`** Detect a risk in the file.
+  { color: 0x5865F2, text: `**/detect** Detect a risk in the file.
 
-**`/upload`** Upload your file from pastefy.
+**/upload** Upload your file from pastefy.
 
-**`/get`** Get the file using it's ID.` },
-  { color: 0x5865F2, text: `**`/find`** Search a file by it's name.
+**/get** Get the file using it's ID.` },
+  { color: 0x5865F2, text: `**/find** Search a file by it's name.
 
-**`/fetch`** Fetch a script.
+**/fetch** Fetch a script.
 
-**`/download`** Download TikTok / media URL.
+**/download** Download TikTok / media URL.
 
-**`/leaderboard`** Show top user uses commands.
+**/leaderboard** Show top user uses commands.
 
-**`/help`** Show this message.` },
-  { color: 0xFEE75C, text: `**`/clean`** Clean a script.
+**/help** Show this message.` },
+  { color: 0xFEE75C, text: `**/clean** Clean a script.
 
-**`/redeem`** Redeem a premium key.
+**/redeem** Redeem a premium key.
 
 > Premium users can use all commands in DMs.
 > Premium users bypass cooldown.` }
