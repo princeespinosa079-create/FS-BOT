@@ -2509,6 +2509,15 @@ async function replyComponentsV2(message, payload, opts = {}) {
   try {
     if (base.flags == null && payload.flags != null) base.flags = payload.flags;
     if (!base.reply) delete base.reply;
+    // Always post publicly in the channel (never ephemeral interaction-only)
+    if (message?.channel?.send) {
+      return await message.channel.send(base);
+    }
+    if (message?._interaction) {
+      const inter = message._interaction;
+      if (inter.deferred || inter.replied) return await inter.followUp({ ...base, ephemeral: false });
+      return await inter.reply({ ...base, ephemeral: false });
+    }
     return await message.channel.send(base);
   } catch (e1) {
     try {
@@ -6017,7 +6026,13 @@ client.on("interactionCreate", async interaction => {
 client.on("interactionCreate", async interaction => {
   if (!interaction.isChatInputCommand()) return;
   try {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const PUBLIC_SLASH = new Set(["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download"]);
+    if (PUBLIC_SLASH.has(interaction.commandName)) {
+      // Public reply — not ephemeral / not private
+      await interaction.deferReply({ ephemeral: false }).catch(() => {});
+    } else {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
+    }
 
     
 if (interaction.commandName === "say") {
@@ -6159,38 +6174,32 @@ if (interaction.commandName === "say") {
         prefixTxt = ".upload";
       }
 
-      // public result in channel: clear ephemeral defer
-      try { await interaction.deleteReply(); } catch {}
+      // Keep public deferred reply; results also post in channel when needed
 
       if (name === "download") {
         const mediaUrl = (urlOpt || "").trim();
         if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) {
-          await interaction.followUp({ content: "❌ put a valid URL.", flags: MessageFlags.Ephemeral }).catch(() => {});
+          await interaction.editReply({ content: "❌ put a valid URL." }).catch(() => {});
           return;
         }
         try {
-          const statusMsg = await interaction.channel.send({ content: "⏳ Downloading..." }).catch(() => null);
+          await interaction.editReply({ content: "⏳ Downloading..." }).catch(() => {});
+          const statusMsg = null;
           const resolved = await resolveAnyMediaUrl(mediaUrl);
           if (!resolved?.url) {
-            if (statusMsg) await statusMsg.edit({ content: "❌ could not resolve media from that URL." }).catch(() => {});
-            else await interaction.followUp({ content: "❌ could not resolve media from that URL.", flags: MessageFlags.Ephemeral }).catch(() => {});
+            await interaction.editReply({ content: "❌ could not resolve media from that URL." }).catch(() => {});
             return;
           }
           const att = await downloadAsAttachment(resolved.url, "download.mp4");
           if (!att) {
-            if (statusMsg) await statusMsg.edit({ content: "❌ download failed (file too large or blocked)." }).catch(() => {});
-            else await interaction.followUp({ content: "❌ download failed.", flags: MessageFlags.Ephemeral }).catch(() => {});
+            await interaction.editReply({ content: "❌ download failed (file too large or blocked)." }).catch(() => {});
             return;
           }
-          if (statusMsg) {
-            await statusMsg.edit({ content: "✅ **Downloaded** (" + (resolved.type || "media") + ")", files: [att] }).catch(async () => {
-              await interaction.channel.send({ content: "✅ Downloaded:", files: [att] }).catch(() => {});
-            });
-          } else {
-            await interaction.channel.send({ content: "✅ **Downloaded** (" + (resolved.type || "media") + ")", files: [att] }).catch(() => {});
-          }
+          await interaction.editReply({ content: "✅ **Downloaded** (" + (resolved.type || "media") + ")", files: [att] }).catch(async () => {
+            await interaction.channel.send({ content: "✅ Downloaded:", files: [att] }).catch(() => {});
+          });
         } catch (e) {
-          await interaction.channel.send({ content: "❌ " + String(e.message || e).slice(0, 120) }).catch(() => {});
+          await interaction.editReply({ content: "❌ " + String(e.message || e).slice(0, 120) }).catch(() => {});
         }
         return;
       }
@@ -6199,7 +6208,24 @@ if (interaction.commandName === "say") {
       try {
         trackCommandUse(interaction.user);
       } catch {}
-      await handlePrefixCommand(msg, prefixTxt);
+      try {
+        await handlePrefixCommand(msg, prefixTxt);
+        // Clear the public "thinking" deferred message if channel already got the real reply
+        try {
+          await interaction.deleteReply();
+        } catch {
+          try {
+            await interaction.editReply({ content: "✅ Done." }).catch(() => {});
+          } catch {}
+        }
+      } catch (e) {
+        console.error("❌ user slash:", e.message);
+        try {
+          if (interaction.deferred || interaction.replied) {
+            await interaction.editReply({ content: "❌ " + String(e.message || e).slice(0, 150) }).catch(() => {});
+          }
+        } catch {}
+      }
       return;
     }
 
