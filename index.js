@@ -2509,23 +2509,40 @@ async function replyComponentsV2(message, payload, opts = {}) {
   try {
     if (base.flags == null && payload.flags != null) base.flags = payload.flags;
     if (!base.reply) delete base.reply;
-    // Always post publicly in the channel (never ephemeral interaction-only)
+
+    // Slash: edit the deferred "thinking..." into the result (one message, keeps used /cmd)
+    if (message?._interaction) {
+      const inter = message._interaction;
+      try {
+        if (inter.deferred && !inter.replied) {
+          return await inter.editReply(base);
+        }
+        if (inter.replied || inter.deferred) {
+          // Prefer editReply if still the first response
+          try { return await inter.editReply(base); } catch {}
+          return await inter.followUp({ ...base, ephemeral: false });
+        }
+        return await inter.reply({ ...base, ephemeral: false });
+      } catch (eSlash) {
+        console.warn("⚠️ V2 interaction reply:", eSlash.message?.slice?.(0, 120));
+        if (message.channel?.send) return await message.channel.send(base);
+        throw eSlash;
+      }
+    }
+
     if (message?.channel?.send) {
       return await message.channel.send(base);
     }
-    if (message?._interaction) {
-      const inter = message._interaction;
-      if (inter.deferred || inter.replied) return await inter.followUp({ ...base, ephemeral: false });
-      return await inter.reply({ ...base, ephemeral: false });
-    }
-    return await message.channel.send(base);
+    return await message.reply(base);
   } catch (e1) {
     try {
       const { reply, ...rest } = base;
-      return await message.channel.send({
-        ...rest,
-        reply: { messageReference: message.id, failIfNotExists: false }
-      });
+      if (message?._interaction) {
+        const inter = message._interaction;
+        try { return await inter.editReply(rest); } catch {}
+        try { return await inter.followUp({ ...rest, ephemeral: false }); } catch {}
+      }
+      return await message.channel.send(rest);
     } catch (e2) {
       try {
         const { reply, ...rest } = base;
@@ -2597,6 +2614,8 @@ async function sendUploadResult(message, { loadstring, tokLine }) {
   }
 }
 
+
+const usedGetRetryButtons = new Set();
 
 async function sendIdErrorV2(message, userId) {
   const uid = String(userId || message?.author?.id || "");
@@ -2750,8 +2769,10 @@ function replyUser(message, payload) {
     const inter = message._interaction;
     const send = async () => {
       try {
-        if (inter.deferred && !inter.replied) return await inter.editReply(body);
-        if (inter.deferred || inter.replied) return await inter.followUp({ ...body, ephemeral: false });
+        if (inter.deferred || inter.replied) {
+          try { return await inter.editReply(body); } catch {}
+          return await inter.followUp({ ...body, ephemeral: false });
+        }
         return await inter.reply({ ...body, ephemeral: false });
       } catch {
         return message.channel?.send?.(body);
@@ -5796,11 +5817,16 @@ RULES:
 
   
 
-  if (interaction.customId.startsWith("getretry_")) {
+  if (interaction.customId.startsWith("getretry_") && !interaction.customId.startsWith("getretry_modal_")) {
     const uid = interaction.customId.slice("getretry_".length);
     if (interaction.user.id !== uid) {
       return interaction.reply({ content: "❌ not yours.", flags: MessageFlags.Ephemeral }).catch(() => {});
     }
+    const btnKey = String(interaction.message?.id || "") + "_" + uid;
+    if (usedGetRetryButtons.has(btnKey)) {
+      return interaction.reply({ content: "this button is already use.", flags: MessageFlags.Ephemeral }).catch(() => {});
+    }
+    usedGetRetryButtons.add(btnKey);
     const isBuyerUser = isOwner(interaction.user.id) || await isBuyer(interaction.user.id, interaction.member);
     const maxGet = isBuyerUser ? 10 : 1;
     const modal = new ModalBuilder()
