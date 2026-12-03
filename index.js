@@ -2597,6 +2597,42 @@ async function sendUploadResult(message, { loadstring, tokLine }) {
   }
 }
 
+
+async function sendIdErrorV2(message, userId) {
+  const uid = String(userId || message?.author?.id || "");
+  const body =
+    "### ID Error\n" +
+    "**Tips:**\n" +
+    "- Try to find available ID or maybe the ID you put is no longer available.\n" +
+    "- Click the button below to try again.";
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId("getretry_" + uid)
+      .setLabel("Try again")
+      .setStyle(ButtonStyle.Success)
+  );
+  const payload = {
+    flags: IS_COMPONENTS_V2,
+    components: [{
+      type: 17,
+      accent_color: 0xED4245,
+      components: [
+        { type: 10, content: body },
+        { type: 14, divider: true, spacing: SEPARATOR_SPACING_SMALL },
+        row.toJSON()
+      ]
+    }]
+  };
+  try {
+    return await replyComponentsV2(message, payload, { mention: false });
+  } catch (e) {
+    return message.channel?.send?.({
+      content: body,
+      components: [row]
+    }).catch(() => null);
+  }
+}
+
 async function sendInputErrorV2(message, description) {
   const body = "### Input Error\n" + String(description || "").slice(0, 3800);
   const payload = {
@@ -2708,6 +2744,21 @@ function buildFinderV2Payload({ listLines, pageLabel, actionRow, ephemeral = fal
 function replyUser(message, payload) {
   const body = typeof payload === "string" ? { content: payload } : { ...payload };
   body.allowedMentions = { ...(body.allowedMentions || {}), repliedUser: true };
+
+  // Slash commands: keep "User used /command" by editing the interaction reply
+  if (message?._interaction) {
+    const inter = message._interaction;
+    const send = async () => {
+      try {
+        if (inter.deferred && !inter.replied) return await inter.editReply(body);
+        if (inter.deferred || inter.replied) return await inter.followUp({ ...body, ephemeral: false });
+        return await inter.reply({ ...body, ephemeral: false });
+      } catch {
+        return message.channel?.send?.(body);
+      }
+    };
+    return send();
+  }
   
   try {
     const line = pendingTokenLine.get(String(message.author?.id));
@@ -3344,13 +3395,15 @@ async function resolveCobaltMedia(pageUrl) {
     "https://api.cobalt.tools/",
     "https://cobalt.api.timelessnesses.me/",
     "https://co.wuk.sh/",
+    "https://cobalt-backend.canine.tools/",
     "https://cobalt-api.kwetiaumala.my.id/"
   ];
   const bodies = [
     { url: pageUrl },
     { url: pageUrl, downloadMode: "auto" },
     { url: pageUrl, downloadMode: "auto", videoQuality: "1080" },
-    { url: pageUrl, downloadMode: "auto", videoQuality: "max", tiktokFullAudio: false }
+    { url: pageUrl, downloadMode: "auto", videoQuality: "max", tiktokFullAudio: false },
+    { url: pageUrl, videoQuality: "1080", filenameStyle: "basic" }
   ];
   for (const endpoint of endpoints) {
     for (const body of bodies) {
@@ -3362,10 +3415,17 @@ async function resolveCobaltMedia(pageUrl) {
             "Accept": "application/json",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
           },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(20000)
         });
         const data = await apiRes.json().catch(() => null);
         if (!data) continue;
+        // cobalt v7 status tunnel/redirect/picker
+        if (data.status === "tunnel" || data.status === "redirect" || data.status === "stream") {
+          if (data.url && /^https?:\/\//i.test(data.url)) {
+            return { url: data.url, type: /audio/i.test(String(data.filename || "")) ? "Audio" : "Video" };
+          }
+        }
         if (data.url && /^https?:\/\//i.test(data.url)) {
           return { url: data.url, type: /audio/i.test(String(data.filename || data.audio || "")) ? "Audio" : "Video" };
         }
@@ -5063,31 +5123,60 @@ function proxyMsgFromInteraction(interaction, content) {
 }
 
 async function resolveAnyMediaUrl(pageUrl) {
-  const u = String(pageUrl || "").trim();
+  let u = String(pageUrl || "").trim();
   if (!u) return null;
+  // strip junk after URL
   try {
-    if (/tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com/i.test(u)) {
+    const m = u.match(/https?:\/\/[^\s<>"'`\]\)]+/i);
+    if (m) u = m[0].replace(/[),.;]+$/g, "");
+  } catch {}
+  const isTt = /tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com/i.test(u);
+  if (isTt) {
+    try {
+      const expanded = await expandShortUrl(u).catch(() => u);
+      if (expanded) u = expanded;
+    } catch {}
+    try {
       const hit = await resolveTikTokMedia(u).catch(() => null);
       if (hit?.url) return hit;
-    }
-  } catch {}
+    } catch {}
+    try {
+      const cobalt = await resolveCobaltMedia(u).catch(() => null);
+      if (cobalt?.url) return cobalt;
+    } catch {}
+    // extra TikTok APIs
+    try {
+      for (const api of [
+        "https://www.tikwm.com/api/?url=" + encodeURIComponent(u) + "&hd=1",
+        "https://tikwm.com/api/?url=" + encodeURIComponent(u) + "&hd=1"
+      ]) {
+        const res = await fetch(api, {
+          headers: {
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0",
+            "Referer": "https://www.tikwm.com/"
+          },
+          signal: AbortSignal.timeout(15000)
+        });
+        const j = await res.json().catch(() => null);
+        const d = j?.data || j;
+        const play = d?.hdplay || d?.play || d?.wmplay || d?.nwm_video_url || d?.playAddr;
+        if (typeof play === "string" && /^https?:\/\//i.test(play)) {
+          return { url: play, type: "Video" };
+        }
+        if (Array.isArray(d?.images) && d.images[0]) {
+          return { url: d.images[0], type: "Photo" };
+        }
+      }
+    } catch {}
+  }
   try {
     const cobalt = await resolveCobaltMedia(u).catch(() => null);
     if (cobalt?.url) return cobalt;
   } catch {}
-  try {
-    if (/tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com/i.test(u)) {
-      const hit2 = await resolveTikTokMedia(u).catch(() => null);
-      if (hit2?.url) return hit2;
-    }
-  } catch {}
   if (/\.(mp4|webm|mov|mkv|mp3|m4a|wav|png|jpe?g|webp|gif)(\?|$)/i.test(u)) {
     return { url: u, type: "File" };
   }
-  try {
-    const cobalt2 = await resolveCobaltMedia(u).catch(() => null);
-    if (cobalt2?.url) return cobalt2;
-  } catch {}
   return null;
 }
 
@@ -5706,6 +5795,27 @@ RULES:
   }
 
   
+
+  if (interaction.customId.startsWith("getretry_")) {
+    const uid = interaction.customId.slice("getretry_".length);
+    if (interaction.user.id !== uid) {
+      return interaction.reply({ content: "❌ not yours.", flags: MessageFlags.Ephemeral }).catch(() => {});
+    }
+    const isBuyerUser = isOwner(interaction.user.id) || await isBuyer(interaction.user.id, interaction.member);
+    const maxGet = isBuyerUser ? 10 : 1;
+    const modal = new ModalBuilder()
+      .setCustomId("getretry_modal_" + uid)
+      .setTitle("Try again — Get file");
+    const input = new TextInputBuilder()
+      .setCustomId("get_ids")
+      .setLabel(maxGet > 1 ? ("File ID(s) — max " + maxGet) : "File ID")
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true)
+      .setPlaceholder(maxGet > 1 ? "id1 id2 ..." : "e.g. ab12");
+    modal.addComponents(new ActionRowBuilder().addComponents(input));
+    return interaction.showModal(modal).catch(() => {});
+  }
+
   if (interaction.customId.startsWith("tagcheck_")) {
     const uid = interaction.customId.slice("tagcheck_".length);
     if (interaction.user.id !== uid) {
@@ -6000,6 +6110,54 @@ if (interaction.customId === "alt_prev" || interaction.customId === "alt_next") 
 client.on("interactionCreate", async interaction => {
   if (!interaction.isModalSubmit()) return;
   try {
+
+    if (interaction.customId.startsWith("getretry_modal_")) {
+      const uid = interaction.customId.slice("getretry_modal_".length);
+      if (interaction.user.id !== uid) {
+        return interaction.reply({ content: "❌ not yours.", flags: MessageFlags.Ephemeral }).catch(() => {});
+      }
+      const raw = (interaction.fields.getTextInputValue("get_ids") || "").trim();
+      const ids = raw.split(/[\s,]+/).filter(Boolean);
+      const isBuyerUser = isOwner(interaction.user.id) || await isBuyer(interaction.user.id, interaction.member);
+      const maxGet = isBuyerUser ? 10 : 1;
+      if (!ids.length) {
+        return interaction.reply({ content: "❌ put an id.", flags: MessageFlags.Ephemeral }).catch(() => {});
+      }
+      if (ids.length > maxGet) {
+        return interaction.reply({
+          content: isBuyerUser ? ("❌ max " + maxGet + " id.") : "❌ only 1 ID — premium can use up to 10.",
+          flags: MessageFlags.Ephemeral
+        }).catch(() => {});
+      }
+      await interaction.deferReply({ ephemeral: false }).catch(() => {});
+      const files = [];
+      const notFound = [];
+      for (const id of ids) {
+        const file = getFile(id);
+        if (!file || !canGetLibraryFile(file, interaction.user.id)) {
+          notFound.push(id);
+          continue;
+        }
+        const freshUrl = await getFreshUrl(file);
+        if (!freshUrl) {
+          notFound.push(id);
+          continue;
+        }
+        files.push({ attachment: freshUrl, name: file.filename || "file" });
+      }
+      if (!files.length) {
+        await interaction.editReply({ content: "❌ no valid ID found." }).catch(() => {});
+        return;
+      }
+      await interaction.editReply({
+        content: "**Here you go!**" + (notFound.length ? ("\n❌ Not found: `" + notFound.join("`, `") + "`") : ""),
+        files
+      }).catch(async () => {
+        await interaction.channel.send({ content: "**Here you go!**", files }).catch(() => {});
+      });
+      return;
+    }
+
     if (interaction.customId.startsWith("prot_ignore_modal_")) {
       const guildId = interaction.customId.slice("prot_ignore_modal_".length);
       if (!interaction.guild || String(interaction.guild.id) !== String(guildId)) {
@@ -6276,14 +6434,7 @@ if (interaction.commandName === "say") {
       } catch {}
       try {
         await handlePrefixCommand(msg, prefixTxt);
-        // Clear the public "thinking" deferred message if channel already got the real reply
-        try {
-          await interaction.deleteReply();
-        } catch {
-          try {
-            await interaction.editReply({ content: "✅ Done." }).catch(() => {});
-          } catch {}
-        }
+        // Do NOT deleteReply — Discord shows "User used /command" on that message
       } catch (e) {
         console.error("❌ user slash:", e.message);
         try {
@@ -7357,13 +7508,13 @@ if (/^\.clean(?:\s|$)/i.test(txt)) {
       replyUser(msg, `❌ you're on ${cd.remaining} cooldown, please wait.`).catch(() => {}); return;
     }
     const args = txt.split(/\s+/).slice(1).filter(Boolean);
-    if (!args.length) { await sendInputErrorV2(msg, "**Tips:**\n- Try to find available ID or maybe the ID you put is no longer available.\n- Put the ID that working.\n- Buy a premium in https://discord.com/channels/1574395604157595659/1574396247111114834 — so you can use mutiple ID.").catch(() => {}); return; }
+    if (!args.length) { await sendIdErrorV2(msg, msg.author.id).catch(() => {}); return; }
     const maxGetIds = isBuyerUser ? 10 : 1;
     if (args.length > maxGetIds) {
       if (isBuyerUser) {
         replyUser(msg, "❌ max 10 id only, dumbass.").catch(() => {});
       } else {
-        await sendInputErrorV2(msg, "**Tips:**\n- Try to find available ID or maybe the ID you put is no longer available.\n- Put the ID that working.\n- Buy a premium in https://discord.com/channels/1574395604157595659/1574396247111114834 — so you can use mutiple ID.").catch(() => {});
+        await sendIdErrorV2(msg, msg.author.id).catch(() => {});
       }
       return;
     }
@@ -7380,7 +7531,7 @@ if (/^\.clean(?:\s|$)/i.test(txt)) {
       filesToSend.push({ attachment: freshUrl || file.url, name: file.filename || "file" });
     }
     if (!filesToSend.length) {
-      await sendInputErrorV2(msg, "**Tips:**\n- Try to find available ID or maybe the ID you put is no longer available.\n- Put the ID that working.\n- Buy a premium in https://discord.com/channels/1574395604157595659/1574396247111114834 — so you can use mutiple ID.").catch(() => {});
+      await sendIdErrorV2(msg, msg.author.id).catch(() => {});
       return;
     }
     
