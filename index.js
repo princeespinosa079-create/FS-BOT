@@ -4995,6 +4995,205 @@ function obfuscateLua(source) {
   return L.join("\n");
 }
 
+
+async function lookupSocialProfile(platform, username) {
+  const user = String(username || "").trim().replace(/^@/, "");
+  if (!user) return null;
+  const plat = String(platform || "").toLowerCase();
+
+  if (plat === "roblox") {
+    try {
+      const res = await fetch("https://users.roblox.com/v1/usernames/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ usernames: [user], excludeBannedUsers: false }),
+        signal: AbortSignal.timeout(12000)
+      });
+      const data = await res.json().catch(() => null);
+      const id = data?.data?.[0]?.id;
+      if (!id) return null;
+      const [info, friends, followers, following] = await Promise.all([
+        fetch("https://users.roblox.com/v1/users/" + id, { signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => null),
+        fetch("https://friends.roblox.com/v1/users/" + id + "/friends/count", { signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => null),
+        fetch("https://friends.roblox.com/v1/users/" + id + "/followers/count", { signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => null),
+        fetch("https://friends.roblox.com/v1/users/" + id + "/followings/count", { signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => null)
+      ]);
+      let age = "N/A";
+      if (info?.created) {
+        const created = new Date(info.created);
+        if (!isNaN(created.getTime())) {
+          const years = ((Date.now() - created.getTime()) / (365.25 * 24 * 3600 * 1000));
+          age = years.toFixed(1) + "y (" + created.toISOString().slice(0, 10) + ")";
+        }
+      }
+      return {
+        platform: "Roblox",
+        username: info?.name || user,
+        display: info?.displayName || info?.name || user,
+        age,
+        friends: friends?.count != null ? String(friends.count) : "N/A",
+        followers: followers?.count != null ? String(followers.count) : "N/A",
+        following: following?.count != null ? String(following.count) : "N/A",
+        posts: "N/A"
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (plat === "tiktok") {
+    try {
+      for (const api of [
+        "https://www.tikwm.com/api/user/info?unique_id=" + encodeURIComponent(user),
+        "https://tikwm.com/api/user/info?unique_id=" + encodeURIComponent(user)
+      ]) {
+        const res = await fetch(api, {
+          headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0", "Referer": "https://www.tikwm.com/" },
+          signal: AbortSignal.timeout(12000)
+        });
+        const j = await res.json().catch(() => null);
+        const d = j?.data?.user || j?.data || j?.user || j;
+        if (!d || (!d.uniqueId && !d.nickname && !d.nickname)) continue;
+        const stats = j?.data?.stats || d.stats || {};
+        return {
+          platform: "TikTok",
+          username: d.uniqueId || user,
+          display: d.nickname || d.uniqueId || user,
+          age: "N/A",
+          friends: "N/A",
+          followers: stats.followerCount != null ? String(stats.followerCount) : (d.followerCount != null ? String(d.followerCount) : "N/A"),
+          following: stats.followingCount != null ? String(stats.followingCount) : (d.followingCount != null ? String(d.followingCount) : "N/A"),
+          posts: stats.videoCount != null ? String(stats.videoCount) : (d.videoCount != null ? String(d.videoCount) : "N/A")
+        };
+      }
+    } catch {}
+    return null;
+  }
+
+  if (plat === "instagram") {
+    try {
+      const res = await fetch("https://www.instagram.com/api/v1/users/web_profile_info/?username=" + encodeURIComponent(user), {
+        headers: {
+          "User-Agent": "Mozilla/5.0",
+          "Accept": "application/json",
+          "X-IG-App-ID": "936619743392459"
+        },
+        signal: AbortSignal.timeout(12000)
+      });
+      const j = await res.json().catch(() => null);
+      const u = j?.data?.user;
+      if (!u) return null;
+      return {
+        platform: "Instagram",
+        username: u.username || user,
+        display: u.full_name || u.username || user,
+        age: "N/A",
+        friends: "N/A",
+        followers: u.edge_followed_by?.count != null ? String(u.edge_followed_by.count) : "N/A",
+        following: u.edge_follow?.count != null ? String(u.edge_follow.count) : "N/A",
+        posts: u.edge_owner_to_timeline_media?.count != null ? String(u.edge_owner_to_timeline_media.count) : "N/A"
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (plat === "youtube") {
+    try {
+      // Resolve handle via public page oembed / about is limited; try channels list no-key is hard.
+      const res = await fetch("https://www.youtube.com/@" + encodeURIComponent(user) + "/about", {
+        headers: { "User-Agent": "Mozilla/5.0", "Accept-Language": "en" },
+        signal: AbortSignal.timeout(12000)
+      });
+      const html = await res.text();
+      const sub = html.match(/"subscriberCountText":\{"simpleText":"([^"]+)"/);
+      const name = html.match(/"channelMetadataRenderer":\{"title":"([^"]+)"/);
+      return {
+        platform: "YouTube",
+        username: user,
+        display: name ? name[1] : user,
+        age: "N/A",
+        friends: "N/A",
+        followers: sub ? sub[1] : "N/A",
+        following: "N/A",
+        posts: "N/A"
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (plat === "twitch") {
+    try {
+      const res = await fetch("https://api.ivr.fi/v2/twitch/user?login=" + encodeURIComponent(user), {
+        headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0" },
+        signal: AbortSignal.timeout(12000)
+      });
+      const j = await res.json().catch(() => null);
+      const u = Array.isArray(j) ? j[0] : j;
+      if (!u || u.error) return null;
+      let age = "N/A";
+      if (u.createdAt || u.created_at) {
+        const created = new Date(u.createdAt || u.created_at);
+        if (!isNaN(created.getTime())) {
+          const years = ((Date.now() - created.getTime()) / (365.25 * 24 * 3600 * 1000));
+          age = years.toFixed(1) + "y (" + created.toISOString().slice(0, 10) + ")";
+        }
+      }
+      return {
+        platform: "Twitch",
+        username: u.login || user,
+        display: u.displayName || u.display_name || u.login || user,
+        age,
+        friends: "N/A",
+        followers: u.followers != null ? String(u.followers) : "N/A",
+        following: "N/A",
+        posts: "N/A"
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (plat === "facebook" || plat === "snapchat" || plat === "x" || plat === "twitter") {
+    return {
+      platform: plat === "x" || plat === "twitter" ? "X / Twitter" : plat.charAt(0).toUpperCase() + plat.slice(1),
+      username: user,
+      display: user,
+      age: "N/A",
+      friends: "N/A",
+      followers: "N/A",
+      following: "N/A",
+      posts: "N/A",
+      note: "Public lookup limited for this platform"
+    };
+  }
+  return null;
+}
+
+function buildSocialV2Payload(info) {
+  const lines = [
+    "## Social Find — " + (info.platform || "Unknown"),
+    "**Display:** " + (info.display || "N/A"),
+    "**Username:** `" + (info.username || "N/A") + "`",
+    "**Age:** " + (info.age || "N/A"),
+    "**Friends:** " + (info.friends || "N/A"),
+    "**Followers:** " + (info.followers || "N/A"),
+    "**Following:** " + (info.following || "N/A"),
+    "**Posts:** " + (info.posts || "N/A")
+  ];
+  if (info.note) lines.push("-# " + info.note);
+  return {
+    flags: IS_COMPONENTS_V2,
+    components: [{
+      type: 17,
+      accent_color: 0x5865F2,
+      components: [{ type: 10, content: lines.join("\n").slice(0, 3900) }]
+    }]
+  };
+}
+
+
 const commands = [
   new SlashCommandBuilder()
     .setName("say")
@@ -5100,6 +5299,29 @@ const commands = [
     .setName("leaderboard")
     .setDescription("Show top users by command uses.")
     .toJSON(),
+
+  new SlashCommandBuilder()
+    .setName("social")
+    .setDescription("Find public social profile stats.")
+    .addStringOption(o => o
+      .setName("media")
+      .setDescription("Platform")
+      .setRequired(true)
+      .addChoices(
+        { name: "Roblox", value: "roblox" },
+        { name: "TikTok", value: "tiktok" },
+        { name: "Instagram", value: "instagram" },
+        { name: "Facebook", value: "facebook" },
+        { name: "YouTube", value: "youtube" },
+        { name: "X / Twitter", value: "x" },
+        { name: "Snapchat", value: "snapchat" },
+        { name: "Twitch", value: "twitch" }
+      ))
+    .addStringOption(o => o
+      .setName("username")
+      .setDescription("Username / handle (no @ needed)")
+      .setRequired(true))
+    .toJSON(),
   new SlashCommandBuilder()
     .setName("download")
     .setDescription("Download media from TikTok or other URLs.")
@@ -5146,31 +5368,59 @@ function proxyMsgFromInteraction(interaction, content) {
 async function resolveAnyMediaUrl(pageUrl) {
   let u = String(pageUrl || "").trim();
   if (!u) return null;
-  // strip junk after URL
   try {
     const m = u.match(/https?:\/\/[^\s<>"'`\]\)]+/i);
-    if (m) u = m[0].replace(/[),.;]+$/g, "");
+    if (m) u = m[0].replace(/[),.;!?]+$/g, "");
   } catch {}
-  const isTt = /tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com/i.test(u);
-  if (isTt) {
-    try {
-      const expanded = await expandShortUrl(u).catch(() => u);
-      if (expanded) u = expanded;
-    } catch {}
-    try {
-      const hit = await resolveTikTokMedia(u).catch(() => null);
-      if (hit?.url) return hit;
-    } catch {}
-    try {
-      const cobalt = await resolveCobaltMedia(u).catch(() => null);
-      if (cobalt?.url) return cobalt;
-    } catch {}
-    // extra TikTok APIs
-    try {
-      for (const api of [
-        "https://www.tikwm.com/api/?url=" + encodeURIComponent(u) + "&hd=1",
-        "https://tikwm.com/api/?url=" + encodeURIComponent(u) + "&hd=1"
-      ]) {
+
+  const isTt = /tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com|tiktok\.com\/t\//i.test(u);
+
+  const tryCobalt = async (url) => {
+    const endpoints = [
+      "https://api.cobalt.tools/",
+      "https://cobalt.api.timelessnesses.me/",
+      "https://co.wuk.sh/",
+      "https://cobalt-backend.canine.tools/"
+    ];
+    const bodies = [
+      { url },
+      { url, downloadMode: "auto" },
+      { url, downloadMode: "auto", videoQuality: "1080" },
+      { url, videoQuality: "max" }
+    ];
+    for (const endpoint of endpoints) {
+      for (const body of bodies) {
+        try {
+          const apiRes = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(18000)
+          });
+          const data = await apiRes.json().catch(() => null);
+          if (!data) continue;
+          if ((data.status === "tunnel" || data.status === "redirect" || data.status === "stream" || data.url) && data.url && /^https?:\/\//i.test(data.url)) {
+            return { url: data.url, type: /audio/i.test(String(data.filename || "")) ? "Audio" : "Video" };
+          }
+          if (data.audio && /^https?:\/\//i.test(data.audio)) return { url: data.audio, type: "Audio" };
+          if (Array.isArray(data.picker) && data.picker[0]?.url) return { url: data.picker[0].url, type: "Photo" };
+        } catch {}
+      }
+    }
+    return null;
+  };
+
+  const tryTikwm = async (url) => {
+    const apis = [
+      "https://www.tikwm.com/api/?url=" + encodeURIComponent(url) + "&hd=1",
+      "https://tikwm.com/api/?url=" + encodeURIComponent(url) + "&hd=1"
+    ];
+    for (const api of apis) {
+      try {
         const res = await fetch(api, {
           headers: {
             "Accept": "application/json",
@@ -5180,26 +5430,85 @@ async function resolveAnyMediaUrl(pageUrl) {
           signal: AbortSignal.timeout(15000)
         });
         const j = await res.json().catch(() => null);
-        const d = j?.data || j;
-        const play = d?.hdplay || d?.play || d?.wmplay || d?.nwm_video_url || d?.playAddr;
-        if (typeof play === "string" && /^https?:\/\//i.test(play)) {
-          return { url: play, type: "Video" };
-        }
-        if (Array.isArray(d?.images) && d.images[0]) {
-          return { url: d.images[0], type: "Photo" };
-        }
-      }
+        const d = j?.data || j?.result || j;
+        if (!d) continue;
+        const play = d.hdplay || d.play || d.wmplay || d.nwm_video_url_HQ || d.nwm_video_url || d.playAddr || d.download_addr;
+        if (typeof play === "string" && /^https?:\/\//i.test(play)) return { url: play, type: "Video" };
+        if (typeof d.music === "string" && /^https?:\/\//i.test(d.music)) return { url: d.music, type: "Audio" };
+        if (Array.isArray(d.images) && d.images[0]) return { url: d.images[0], type: "Photo" };
+      } catch {}
+    }
+    try {
+      const res = await fetch("https://www.tikwm.com/api/", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "Accept": "application/json",
+          "User-Agent": "Mozilla/5.0",
+          "Referer": "https://www.tikwm.com/"
+        },
+        body: "url=" + encodeURIComponent(url) + "&hd=1",
+        signal: AbortSignal.timeout(15000)
+      });
+      const j = await res.json().catch(() => null);
+      const d = j?.data || j;
+      const play = d?.hdplay || d?.play || d?.wmplay;
+      if (typeof play === "string" && /^https?:\/\//i.test(play)) return { url: play, type: "Video" };
     } catch {}
+    return null;
+  };
+
+  const tryTikly = async (url) => {
+    for (const api of [
+      "https://api.tiklydown.eu.org/api/download?url=" + encodeURIComponent(url),
+      "https://api.tiklydown.eu.org/api/download/v3?url=" + encodeURIComponent(url)
+    ]) {
+      try {
+        const res = await fetch(api, {
+          headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0" },
+          signal: AbortSignal.timeout(15000)
+        });
+        const j = await res.json().catch(() => null);
+        if (!j) continue;
+        const v = j.video?.noWatermark || j.video?.play || j.video || j.result?.video || j.download?.url || j.url;
+        if (typeof v === "string" && /^https?:\/\//i.test(v)) return { url: v, type: "Video" };
+        if (v && typeof v === "object" && typeof v.url === "string") return { url: v.url, type: "Video" };
+      } catch {}
+    }
+    return null;
+  };
+
+  if (isTt) {
+    let expanded = u;
+    try { expanded = await expandShortUrl(u); } catch {}
+    for (const candidate of [...new Set([expanded, u, pageUrl].filter(Boolean))]) {
+      let hit = await tryTikwm(candidate);
+      if (hit?.url) return hit;
+      hit = await tryCobalt(candidate);
+      if (hit?.url) return hit;
+      hit = await tryTikly(candidate);
+      if (hit?.url) return hit;
+      try {
+        hit = await resolveTikTokMedia(candidate);
+        if (hit?.url) return hit;
+      } catch {}
+    }
   }
-  try {
-    const cobalt = await resolveCobaltMedia(u).catch(() => null);
-    if (cobalt?.url) return cobalt;
-  } catch {}
+
+  {
+    const hit = await tryCobalt(u);
+    if (hit?.url) return hit;
+  }
   if (/\.(mp4|webm|mov|mkv|mp3|m4a|wav|png|jpe?g|webp|gif)(\?|$)/i.test(u)) {
     return { url: u, type: "File" };
   }
+  try {
+    const hit = await resolveTikTokMedia(u);
+    if (hit?.url) return hit;
+  } catch {}
   return null;
 }
+
 
 async function registerCommands() {
   if (registering) return;
@@ -5354,6 +5663,8 @@ const helpPages = [
 
 **/download** Download TikTok / media URL.
 
+**/social** Find social profile stats.
+
 **/leaderboard** Show top user uses commands.
 
 **/help** Show this message.`
@@ -5383,6 +5694,8 @@ const helpPageBodies = [
 **/fetch** Fetch a script.
 
 **/download** Download TikTok / media URL.
+
+**/social** Find social profile stats.
 
 **/leaderboard** Show top user uses commands.
 
@@ -5766,8 +6079,6 @@ RULES:
           if (!fileOutput.startsWith(RENAME_BY_PRINCE_HEADER)) {
             fileOutput = RENAME_BY_PRINCE_HEADER + "\n" + fileOutput;
           }
-        } else if (!fileOutput.startsWith(CLEAN_BY_PRINCE_HEADER)) {
-          fileOutput = CLEAN_BY_PRINCE_HEADER + "\n" + fileOutput;
         }
         const fileBuf = Buffer.from(fileOutput, "utf-8");
         
@@ -6276,7 +6587,24 @@ client.on("interactionCreate", async interaction => {
 client.on("interactionCreate", async interaction => {
   if (!interaction.isChatInputCommand()) return;
   try {
-    const PUBLIC_SLASH = new Set(["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download"]);
+    // DM slash log (same channel as prefix DM logs)
+    try {
+      const inDm = !interaction.guild || interaction.channel?.isDMBased?.();
+      if (inDm) {
+        const opts = [];
+        try {
+          for (const o of interaction.options?.data || []) {
+            if (o.attachment) opts.push(o.name + "=" + (o.attachment.name || "file"));
+            else if (o.user) opts.push(o.name + "=" + o.user.id);
+            else if (o.value != null) opts.push(o.name + "=" + String(o.value).slice(0, 120));
+          }
+        } catch {}
+        const detail = ("/" + interaction.commandName + (opts.length ? " " + opts.join(" ") : "")).slice(0, 300);
+        logDmCommand(interaction.user, "/" + interaction.commandName, detail).catch(() => {});
+      }
+    } catch {}
+
+    const PUBLIC_SLASH = new Set(["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download", "social"]);
     if (PUBLIC_SLASH.has(interaction.commandName)) {
       // Public reply — not ephemeral / not private
       await interaction.deferReply({ ephemeral: false }).catch(() => {});
@@ -6396,7 +6724,7 @@ if (interaction.commandName === "say") {
     }
 
     // ---- User slash commands (mirror prefix handlers) ----
-    if (["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download"].includes(interaction.commandName)) {
+    if (["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download", "social"].includes(interaction.commandName)) {
       const name = interaction.commandName;
       let prefixTxt = "." + name;
       const fileAtt = interaction.options.getAttachment("file") || interaction.options.getAttachment("attachment");
@@ -6425,6 +6753,36 @@ if (interaction.commandName === "say") {
       }
 
       // Keep public deferred reply; results also post in channel when needed
+
+
+      if (name === "social") {
+        const media = interaction.options.getString("media");
+        const username = interaction.options.getString("username");
+        try {
+          await interaction.editReply({ content: "⏳ Looking up **" + media + "** `@ " + username + "`..." }).catch(() => {});
+          const info = await lookupSocialProfile(media, username);
+          if (!info) {
+            await interaction.editReply({ content: "❌ could not find that username on " + media + "." }).catch(() => {});
+            return;
+          }
+          const payload = buildSocialV2Payload(info);
+          await interaction.editReply(payload).catch(async () => {
+            await interaction.editReply({
+              content: [
+                "**" + info.platform + "** — " + info.display,
+                "Age: " + info.age,
+                "Friends: " + info.friends,
+                "Followers: " + info.followers,
+                "Following: " + info.following,
+                "Posts: " + info.posts
+              ].join("\n")
+            }).catch(() => {});
+          });
+        } catch (e) {
+          await interaction.editReply({ content: "❌ " + String(e.message || e).slice(0, 120) }).catch(() => {});
+        }
+        return;
+      }
 
       if (name === "download") {
         const mediaUrl = (urlOpt || "").trim();
@@ -7281,8 +7639,6 @@ Key Active: ${activeKey ? "\`" + activeKey.key + "\`" : "❌ No active key."}`
         return;
       }
       let out = String(content).replace(/^\uFEFF/, "");
-      const header = "-- Fetch by Prince Bot";
-      if (!out.startsWith(header)) out = header + "\n" + out;
       const preview = buildPreviewText ? buildPreviewText(out) : out.split("\n").slice(0, 5).join("\n");
       const previewBody = "### File Preview\n```lua\n" + String(preview).slice(0, 3500) + "\n```";
       const fileBuf = Buffer.from(out, "utf8");
