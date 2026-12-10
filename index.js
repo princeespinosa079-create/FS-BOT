@@ -42,7 +42,7 @@ const ADMIN_PREFIX_COMMANDS = new Set([
 ]);
 const USER_SLASH_COMMANDS = new Set([
   "help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "red",
-  "leaderboard", "download", "lb"
+  "leaderboard", "lb"
 ]);
 const BUYER_COLOR = 0xFFFFFF;
 const REGULAR_COLOR = 0x2B2D31; 
@@ -1187,7 +1187,7 @@ function isOwner(userId) {
 async function applyAltRole(member) {
   if (!member || !member.roles) return;
   try {
-    const ALT_ROLE_ID = "1537881754185113670";
+    const ALT_ROLE_ID = "1574396219554402424";
     const rolesToRemove = member.roles.cache.filter(r => r.id !== member.guild.id);
     for (const [roleId] of rolesToRemove) {
       try { await member.roles.remove(roleId); } catch {}
@@ -5300,33 +5300,6 @@ const commands = [
     .setDescription("Show top users by command uses.")
     .toJSON(),
 
-  new SlashCommandBuilder()
-    .setName("social")
-    .setDescription("Find public social profile stats.")
-    .addStringOption(o => o
-      .setName("media")
-      .setDescription("Platform")
-      .setRequired(true)
-      .addChoices(
-        { name: "Roblox", value: "roblox" },
-        { name: "TikTok", value: "tiktok" },
-        { name: "Instagram", value: "instagram" },
-        { name: "Facebook", value: "facebook" },
-        { name: "YouTube", value: "youtube" },
-        { name: "X / Twitter", value: "x" },
-        { name: "Snapchat", value: "snapchat" },
-        { name: "Twitch", value: "twitch" }
-      ))
-    .addStringOption(o => o
-      .setName("username")
-      .setDescription("Username / handle (no @ needed)")
-      .setRequired(true))
-    .toJSON(),
-  new SlashCommandBuilder()
-    .setName("download")
-    .setDescription("Download media from TikTok or other URLs.")
-    .addStringOption(o => o.setName("url").setDescription("TikTok or media URL.").setRequired(true))
-    .toJSON()
 ].map(c => c);
 
 function proxyMsgFromInteraction(interaction, content) {
@@ -5661,10 +5634,6 @@ const helpPages = [
 
 **/fetch** Fetch a script.
 
-**/download** Download TikTok / media URL.
-
-**/social** Find social profile stats.
-
 **/leaderboard** Show top user uses commands.
 
 **/help** Show this message.`
@@ -5692,10 +5661,6 @@ const helpPageBodies = [
   { color: 0x5865F2, text: `**/find** Search a file by it's name.
 
 **/fetch** Fetch a script.
-
-**/download** Download TikTok / media URL.
-
-**/social** Find social profile stats.
 
 **/leaderboard** Show top user uses commands.
 
@@ -6604,7 +6569,7 @@ client.on("interactionCreate", async interaction => {
       }
     } catch {}
 
-    const PUBLIC_SLASH = new Set(["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download", "social"]);
+    const PUBLIC_SLASH = new Set(["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard"]);
     if (PUBLIC_SLASH.has(interaction.commandName)) {
       // Public reply — not ephemeral / not private
       await interaction.deferReply({ ephemeral: false }).catch(() => {});
@@ -6724,7 +6689,7 @@ if (interaction.commandName === "say") {
     }
 
     // ---- User slash commands (mirror prefix handlers) ----
-    if (["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "download", "social"].includes(interaction.commandName)) {
+    if (["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard"].includes(interaction.commandName)) {
       const name = interaction.commandName;
       let prefixTxt = "." + name;
       const fileAtt = interaction.options.getAttachment("file") || interaction.options.getAttachment("attachment");
@@ -6742,9 +6707,7 @@ if (interaction.commandName === "say") {
         prefixTxt = ".detect " + (urlOpt || "");
       } else if (name === "clean") {
         prefixTxt = ".clean " + (urlOpt || "");
-      } else if (name === "download") {
-        prefixTxt = ".download " + (urlOpt || "");
-      } else if (name === "leaderboard") {
+            } else if (name === "leaderboard") {
         prefixTxt = ".leaderboard";
       } else if (name === "help") {
         prefixTxt = ".help";
@@ -6755,62 +6718,7 @@ if (interaction.commandName === "say") {
       // Keep public deferred reply; results also post in channel when needed
 
 
-      if (name === "social") {
-        const media = interaction.options.getString("media");
-        const username = interaction.options.getString("username");
-        try {
-          await interaction.editReply({ content: "⏳ Looking up **" + media + "** `@ " + username + "`..." }).catch(() => {});
-          const info = await lookupSocialProfile(media, username);
-          if (!info) {
-            await interaction.editReply({ content: "❌ could not find that username on " + media + "." }).catch(() => {});
-            return;
-          }
-          const payload = buildSocialV2Payload(info);
-          await interaction.editReply(payload).catch(async () => {
-            await interaction.editReply({
-              content: [
-                "**" + info.platform + "** — " + info.display,
-                "Age: " + info.age,
-                "Friends: " + info.friends,
-                "Followers: " + info.followers,
-                "Following: " + info.following,
-                "Posts: " + info.posts
-              ].join("\n")
-            }).catch(() => {});
-          });
-        } catch (e) {
-          await interaction.editReply({ content: "❌ " + String(e.message || e).slice(0, 120) }).catch(() => {});
-        }
-        return;
-      }
 
-      if (name === "download") {
-        const mediaUrl = (urlOpt || "").trim();
-        if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) {
-          await interaction.editReply({ content: "❌ put a valid URL." }).catch(() => {});
-          return;
-        }
-        try {
-          await interaction.editReply({ content: "⏳ Downloading..." }).catch(() => {});
-          const statusMsg = null;
-          const resolved = await resolveAnyMediaUrl(mediaUrl);
-          if (!resolved?.url) {
-            await interaction.editReply({ content: "❌ could not resolve media from that URL." }).catch(() => {});
-            return;
-          }
-          const att = await downloadAsAttachment(resolved.url, "download.mp4");
-          if (!att) {
-            await interaction.editReply({ content: "❌ download failed (file too large or blocked)." }).catch(() => {});
-            return;
-          }
-          await interaction.editReply({ content: "✅ **Downloaded** (" + (resolved.type || "media") + ")", files: [att] }).catch(async () => {
-            await interaction.channel.send({ content: "✅ Downloaded:", files: [att] }).catch(() => {});
-          });
-        } catch (e) {
-          await interaction.editReply({ content: "❌ " + String(e.message || e).slice(0, 120) }).catch(() => {});
-        }
-        return;
-      }
 
       const msg = proxyMsgFromInteraction(interaction, prefixTxt);
       try {
