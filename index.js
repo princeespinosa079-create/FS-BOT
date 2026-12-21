@@ -4926,6 +4926,8 @@ function obfuscateLua(source) {
     const a = crypto.randomInt(1, 40);
     const x = crypto.randomInt(1, 12);
     const adj = a * x - b;
+    // Never emit "--" (Lua comment) when adj is negative
+    if (adj < 0) return "(" + a + "*" + x + "+" + (-adj) + ")";
     return "(" + a + "*" + x + "-" + adj + ")";
   }).join(",");
 
@@ -4990,7 +4992,7 @@ function obfuscateLua(source) {
   L.push("local " + N.s + "=table.concat(" + N.f + ")");
   L.push("local " + N.t + "=(loadstring or load)(" + N.s + ")");
   L.push('if not ' + N.t + ' then error("Prince Obfuscator: load failed",0) end');
-  L.push("return " + N.t + "()");
+  L.push("return " + N.t);  // return function so loadstring(src)() works
   L.push("");
   return L.join("\n");
 }
