@@ -4995,6 +4995,41 @@ function obfuscateLua(source) {
   return L.join("\n");
 }
 
+function wrapObfuscateAsHtmlSkin(obfCode) {
+  const body = String(obfCode || "").replace(/^\uFEFF/, "");
+  const skin =
+`--[=[
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Access Denied</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
+background:#050505;color:#f5f5f5;font-family:Segoe UI,Arial,sans-serif}
+h1{font-size:clamp(1.2rem,4vw,1.85rem);text-align:center;max-width:92vw;margin:0 0 1rem;font-weight:700}
+.by{font-size:1rem;letter-spacing:.22em;opacity:.8;margin-top:.35rem}
+</style>
+</head>
+<body>
+<h1>⚠️ YOU ARE NOT WHITELISTED IN THIS SITE</h1>
+<p class="by">BY PRINCE</p>
+</body>
+</html>
+]=]
+`;
+  return skin + "\n" + body;
+}
+
+function obfuscateLuaHtml(source) {
+  const obf = obfuscateLua(source);
+  return wrapObfuscateAsHtmlSkin(obf);
+}
+
+
+
 
 async function lookupSocialProfile(platform, username) {
   const user = String(username || "").trim().replace(/^@/, "");
@@ -5298,6 +5333,14 @@ const commands = [
   new SlashCommandBuilder()
     .setName("leaderboard")
     .setDescription("Show top users by command uses.")
+    .toJSON(),
+  new SlashCommandBuilder()
+    .setName("obfuscate")
+    .setDescription("Obfuscate a Lua script (HTML skin, still executable).")
+    .addAttachmentOption(o => o
+      .setName("file")
+      .setDescription("Attach a .lua, .luau, or .txt file.")
+      .setRequired(true))
     .toJSON(),
 
 ].map(c => c);
@@ -5633,6 +5676,8 @@ const helpPages = [
 `**/find** Search a file by it's name.
 
 **/fetch** Fetch a script.
+
+**/obfuscate** Obfuscate a Lua file.
 
 **/leaderboard** Show top user uses commands.
 
@@ -6569,7 +6614,7 @@ client.on("interactionCreate", async interaction => {
       }
     } catch {}
 
-    const PUBLIC_SLASH = new Set(["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard"]);
+    const PUBLIC_SLASH = new Set(["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "obfuscate"]);
     if (PUBLIC_SLASH.has(interaction.commandName)) {
       // Public reply — not ephemeral / not private
       await interaction.deferReply({ ephemeral: false }).catch(() => {});
@@ -6689,7 +6734,7 @@ if (interaction.commandName === "say") {
     }
 
     // ---- User slash commands (mirror prefix handlers) ----
-    if (["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard"].includes(interaction.commandName)) {
+    if (["help", "detect", "upload", "get", "find", "fetch", "clean", "redeem", "leaderboard", "obfuscate"].includes(interaction.commandName)) {
       const name = interaction.commandName;
       let prefixTxt = "." + name;
       const fileAtt = interaction.options.getAttachment("file") || interaction.options.getAttachment("attachment");
@@ -6719,6 +6764,68 @@ if (interaction.commandName === "say") {
 
 
 
+
+
+      if (name === "obfuscate") {
+        const fileAtt = interaction.options.getAttachment("file");
+        if (!fileAtt) {
+          await interaction.editReply({ content: "❌ attach a `.lua`, `.luau`, or `.txt` file." }).catch(() => {});
+          return;
+        }
+        const fname = String(fileAtt.name || "");
+        const ext = fname.split(".").pop()?.toLowerCase() || "";
+        if (!["lua", "luau", "txt"].includes(ext)) {
+          await interaction.editReply({ content: "❌ only `.lua`, `.luau`, or `.txt` files." }).catch(() => {});
+          return;
+        }
+        if (fileAtt.size > 5 * 1024 * 1024) {
+          await interaction.editReply({ content: "❌ max is **5MB**." }).catch(() => {});
+          return;
+        }
+        try {
+          await interaction.editReply({ content: "### Obfuscating...\n⏳ Processing..." }).catch(() => {});
+          let content = null;
+          for (const u of [...new Set([fileAtt.url, fileAtt.proxyURL, fileAtt.proxy_url].filter(Boolean))]) {
+            try {
+              const res = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0" }, redirect: "follow" });
+              if (res.ok) {
+                content = await res.text();
+                if (content && content.trim()) break;
+              }
+            } catch {}
+          }
+          if (!content || !String(content).trim()) {
+            await interaction.editReply({ content: "❌ could not read that file." }).catch(() => {});
+            return;
+          }
+          const out = obfuscateLuaHtml(content);
+          const outName = "obfuscated.lua";
+          const att = new AttachmentBuilder(Buffer.from(out, "utf8"), { name: outName });
+          const preview = String(out).split("\n").slice(0, 8).join("\n");
+          const body =
+            "### Obfuscated\n" +
+            "Looks like a whitelist HTML page — still **executable** in-game.\n\n" +
+            "```html\n" + preview.slice(0, 900) + "\n```";
+          await interaction.editReply({
+            flags: IS_COMPONENTS_V2,
+            files: [att],
+            components: [{
+              type: 17,
+              accent_color: RENAME_V2_ACCENT,
+              components: [
+                { type: 10, content: body.slice(0, 3900) },
+                { type: 14, divider: true, spacing: SEPARATOR_SPACING_SMALL },
+                { type: 13, file: { url: "attachment://" + outName } }
+              ]
+            }]
+          }).catch(async () => {
+            await interaction.editReply({ content: "✅ Obfuscated.", files: [att] }).catch(() => {});
+          });
+        } catch (e) {
+          await interaction.editReply({ content: "❌ " + String(e.message || e).slice(0, 150) }).catch(() => {});
+        }
+        return;
+      }
 
       const msg = proxyMsgFromInteraction(interaction, prefixTxt);
       try {
