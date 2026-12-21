@@ -4897,7 +4897,7 @@ function obfuscateLua(source) {
   let code = String(source).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   if (!code.trim()) return source;
 
-  // Simple reliable XOR + standard Base64 (no custom alphabet, no chunk shuffle)
+  // XOR + standard Base64; Lua decoder uses a char map (find() is unsafe for '+')
   const key = [];
   for (let i = 0; i < 16; i++) key.push(crypto.randomInt(1, 250));
   const plain = Buffer.from(code, "utf8");
@@ -4916,38 +4916,45 @@ function obfuscateLua(source) {
     for (let i = 0; i < 7; i++) s += letters[crypto.randomInt(0, letters.length)];
     return s;
   };
-  const N = { a: rnd(), k: rnd(), p: rnd(), d: rnd(), x: rnd(), o: rnd(), r: rnd(), f: rnd(), s: rnd(), t: rnd() };
+  const N = { a: rnd(), k: rnd(), p: rnd(), d: rnd(), x: rnd(), o: rnd(), s: rnd(), t: rnd(), m: rnd(), b: rnd() };
 
-  // Key as plain positive numbers only (no expressions that can form "--")
   const keyLua = key.join(",");
   const chunksLua = chunks.map((c) => JSON.stringify(c)).join(",");
 
   const L = [];
   L.push("-- This file was protected using Prince Obfuscator");
+  L.push("local bit32=bit32 or bit");
   L.push("local " + N.a + '="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"');
   L.push("local " + N.k + "={" + keyLua + "}");
   L.push("local " + N.p + "={" + chunksLua + "}");
+  L.push("local " + N.m + "={}");
+  L.push("for i=1,#" + N.a + " do " + N.m + "[string.sub(" + N.a + ",i,i)]=i-1 end");
   L.push("local function " + N.d + "(data)");
-  L.push("  local b=" + N.a);
-  L.push("  data=string.gsub(data,'[^'..b..'=]','')");
-  L.push("  return (data:gsub('.',function(x)");
-  L.push("    if x=='=' then return '' end");
-  L.push("    local r,f='',(b:find(x)-1)");
-  L.push("    for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end");
-  L.push("    return r");
-  L.push("  end):gsub('%d%d%d?%d?%d?%d?%d?%d?',function(x)");
-  L.push("    if #x~=8 then return '' end");
-  L.push("    local c=0");
-  L.push("    for i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end");
-  L.push("    return string.char(c)");
-  L.push("  end))");
+  L.push("  data=tostring(data or '')");
+  L.push("  local out,buf,bits={},0,0");
+  L.push("  for i=1,#data do");
+  L.push("    local ch=string.sub(data,i,i)");
+  L.push("    if ch~='=' then");
+  L.push("      local v=" + N.m + "[ch]");
+  L.push("      if v then");
+  L.push("        buf=buf*64+v");
+  L.push("        bits=bits+6");
+  L.push("        if bits>=8 then");
+  L.push("          bits=bits-8");
+  L.push("          out[#out+1]=string.char(math.floor(buf/2^bits)%256)");
+  L.push("          buf=buf%2^bits");
+  L.push("        end");
+  L.push("      end");
+  L.push("    end");
+  L.push("  end");
+  L.push("  return table.concat(out)");
   L.push("end");
   L.push("local " + N.x + "=" + N.d + "(table.concat(" + N.p + "))");
   L.push("local " + N.o + "={}");
   L.push("for i=1,#" + N.x + " do");
   L.push("  local c=string.byte(" + N.x + ",i)");
   L.push("  local kb=" + N.k + "[((i-1)%#" + N.k + ")+1]");
-  L.push("  " + N.o + "[i]=string.char(bit32.bxor(c,kb,bit32.band(i*31+17,255)))");
+  L.push("  " + N.o + "[i]=string.char(bit32.bxor(c,kb,bit32.band((i*31+17),255)))");
   L.push("end");
   L.push("local " + N.s + "=table.concat(" + N.o + ")");
   L.push("local " + N.t + "=(loadstring or load)(" + N.s + ")");
@@ -6754,7 +6761,14 @@ if (interaction.commandName === "say") {
           return;
         }
         try {
-          await interaction.editReply({ content: "⏳ Obfuscating...\nProcessing..." }).catch(() => {});
+          await interaction.editReply({
+            flags: IS_COMPONENTS_V2,
+            components: [{
+              type: 17,
+              accent_color: RENAME_V2_ACCENT,
+              components: [{ type: 10, content: "### Obfuscating...\n⏳ Processing..." }]
+            }]
+          }).catch(() => {});
           let content = null;
           for (const u of [...new Set([fileAtt.url, fileAtt.proxyURL, fileAtt.proxy_url].filter(Boolean))]) {
             try {
