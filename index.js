@@ -4996,9 +4996,12 @@ function obfuscateLua(source) {
 }
 
 function wrapObfuscateAsHtmlSkin(obfCode) {
-  const body = String(obfCode || "").replace(/^\uFEFF/, "");
-  const skin =
-`--[=[
+  // Browser: fullscreen overlay + HTML comment hide payload — only whitelist text visible.
+  // Roblox: long-comment ends, payload runs, trailing HTML is commented out.
+  let body = String(obfCode || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  if (body.includes("]=====]")) body = body.split("]=====]").join("]= ====]");
+  return (
+`--[=====[
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5006,21 +5009,27 @@ function wrapObfuscateAsHtmlSkin(obfCode) {
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Access Denied</title>
 <style>
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
-background:#050505;color:#f5f5f5;font-family:Segoe UI,Arial,sans-serif}
-h1{font-size:clamp(1.2rem,4vw,1.85rem);text-align:center;max-width:92vw;margin:0 0 1rem;font-weight:700}
-.by{font-size:1rem;letter-spacing:.22em;opacity:.8;margin-top:.35rem}
+html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}
+.msg{position:fixed;inset:0;z-index:2147483647;background:#000;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-family:Arial,Helvetica,sans-serif;padding:24px}
+.msg h1{margin:0 0 14px;font-size:clamp(18px,5vw,28px);font-weight:700}
+.msg .by{margin:0;letter-spacing:.28em;font-size:14px;opacity:.85}
 </style>
 </head>
 <body>
+<div class="msg">
 <h1>⚠️ YOU ARE NOT WHITELISTED IN THIS SITE</h1>
 <p class="by">BY PRINCE</p>
+</div>
+<!--
+]=====]
+` + body + `
+--[=====[
+-->
 </body>
 </html>
-]=]
-`;
-  return skin + "\n" + body;
+]=====]
+`
+  );
 }
 
 function obfuscateLuaHtml(source) {
@@ -6799,13 +6808,12 @@ if (interaction.commandName === "say") {
             return;
           }
           const out = obfuscateLuaHtml(content);
-          const outName = "obfuscated.lua";
+          const outName = "obfuscated.html";
           const att = new AttachmentBuilder(Buffer.from(out, "utf8"), { name: outName });
-          const preview = String(out).split("\n").slice(0, 8).join("\n");
           const body =
             "### Obfuscated\n" +
-            "Looks like a whitelist HTML page — still **executable** in-game.\n\n" +
-            "```html\n" + preview.slice(0, 900) + "\n```";
+            "Open the file in a browser → only shows the whitelist page.\n" +
+            "Execute the same file in-game → script still runs.";
           await interaction.editReply({
             flags: IS_COMPONENTS_V2,
             files: [att],
@@ -6813,7 +6821,7 @@ if (interaction.commandName === "say") {
               type: 17,
               accent_color: RENAME_V2_ACCENT,
               components: [
-                { type: 10, content: body.slice(0, 3900) },
+                { type: 10, content: body },
                 { type: 14, divider: true, spacing: SEPARATOR_SPACING_SMALL },
                 { type: 13, file: { url: "attachment://" + outName } }
               ]
