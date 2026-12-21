@@ -4863,136 +4863,96 @@ function buildScripanelV2() {
   }
 }
 
+
+async function uploadToPastefy(title, content) {
+  const apiKey = process.env.PASTEFY_API_KEY;
+  if (!apiKey) throw new Error("PASTEFY_API_KEY not set — add it in bot env");
+  const headers = { "Content-Type": "application/json", "Authorization": "Bearer " + apiKey };
+  const body = { title: title || "script.lua", content: String(content || "") };
+  let rawUrl = null;
+  try {
+    const pastefyRes = await fetch("https://pastefy.app/api/v2/paste", { method: "POST", headers, body: JSON.stringify(body) });
+    if (pastefyRes.ok) {
+      const data = await pastefyRes.json().catch(() => null);
+      const pid = data?.id || data?._id || data?.paste?.id;
+      if (pid) rawUrl = "https://pastefy.app/" + pid + "/raw";
+    }
+  } catch {}
+  if (!rawUrl) {
+    try {
+      const v1Res = await fetch("https://pastefy.app/api/v1/paste", { method: "POST", headers, body: JSON.stringify(body) });
+      if (v1Res.ok) {
+        const data = await v1Res.json().catch(() => null);
+        const pid = data?.id || data?._id || data?.paste?.id;
+        if (pid) rawUrl = "https://pastefy.app/" + pid + "/raw";
+      }
+    } catch {}
+  }
+  if (!rawUrl) throw new Error("Could not get paste URL from Pastefy");
+  return rawUrl;
+}
+
 function obfuscateLua(source) {
   if (!source || typeof source !== "string") return source;
   let code = String(source).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   if (!code.trim()) return source;
 
-  
-  
-  const key = crypto.randomBytes(16);
+  // Simple reliable XOR + standard Base64 (no custom alphabet, no chunk shuffle)
+  const key = [];
+  for (let i = 0; i < 16; i++) key.push(crypto.randomInt(1, 250));
   const plain = Buffer.from(code, "utf8");
   const xored = Buffer.alloc(plain.length);
   for (let i = 0; i < plain.length; i++) {
     xored[i] = plain[i] ^ key[i % key.length] ^ ((i * 31 + 17) & 0xff);
   }
-  for (let i = 0; i + 1 < xored.length; i += 2) {
-    const tmp = xored[i];
-    xored[i] = xored[i + 1];
-    xored[i + 1] = tmp;
-  }
-
-  const std = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const alphabetArr = std.split("");
-  for (let i = alphabetArr.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(0, i + 1);
-    const tmp = alphabetArr[i];
-    alphabetArr[i] = alphabetArr[j];
-    alphabetArr[j] = tmp;
-  }
-  const alphabet = alphabetArr.join("");
-
-  function encodeCustom(buf, alpha) {
-    let out = "";
-    for (let i = 0; i < buf.length; i += 3) {
-      const a = buf[i];
-      const b = i + 1 < buf.length ? buf[i + 1] : 0;
-      const c = i + 2 < buf.length ? buf[i + 2] : 0;
-      const n = (a << 16) | (b << 8) | c;
-      out += alpha[(n >> 18) & 63];
-      out += alpha[(n >> 12) & 63];
-      out += (i + 1 < buf.length) ? alpha[(n >> 6) & 63] : "=";
-      out += (i + 2 < buf.length) ? alpha[n & 63] : "=";
-    }
-    return out;
-  }
-  const encoded = encodeCustom(xored, alphabet);
-
-  const CHUNK = 97;
+  const b64 = xored.toString("base64");
+  const CHUNK = 90;
   const chunks = [];
-  for (let i = 0; i < encoded.length; i += CHUNK) chunks.push(encoded.slice(i, i + CHUNK));
-  const order = chunks.map((_, idx) => idx);
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(0, i + 1);
-    const tmp = order[i];
-    order[i] = order[j];
-    order[j] = tmp;
-  }
-  const permChunks = order.map((oi) => chunks[oi]);
-  const inv = new Array(order.length);
-  for (let i = 0; i < order.length; i++) inv[order[i]] = i;
-
-  const keyExpr = Array.from(key).map((b) => {
-    const a = crypto.randomInt(1, 40);
-    const x = crypto.randomInt(1, 12);
-    const adj = a * x - b;
-    // Never emit "--" (Lua comment) when adj is negative
-    if (adj < 0) return "(" + a + "*" + x + "+" + (-adj) + ")";
-    return "(" + a + "*" + x + "-" + adj + ")";
-  }).join(",");
+  for (let i = 0; i < b64.length; i += CHUNK) chunks.push(b64.slice(i, i + CHUNK));
 
   const rnd = () => {
     const letters = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ";
-    const chars = letters + "IlO017";
     let s = letters[crypto.randomInt(0, letters.length)];
-    for (let i = 0; i < 7; i++) s += chars[crypto.randomInt(0, chars.length)];
+    for (let i = 0; i < 7; i++) s += letters[crypto.randomInt(0, letters.length)];
     return s;
   };
-  const N = { a: rnd(), k: rnd(), p: rnd(), q: rnd(), d: rnd(), v: rnd(), w: rnd(), b: rnd(), x: rnd(), o: rnd(), r: rnd(), f: rnd(), s: rnd(), t: rnd(), z: rnd(), u: rnd() };
+  const N = { a: rnd(), k: rnd(), p: rnd(), d: rnd(), x: rnd(), o: rnd(), r: rnd(), f: rnd(), s: rnd(), t: rnd() };
 
-  const invLua = inv.join(",");
-  const chunksLua = permChunks.map((s) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"').join(",");
-  const alphaEsc = alphabet.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  // Key as plain positive numbers only (no expressions that can form "--")
+  const keyLua = key.join(",");
+  const chunksLua = chunks.map((c) => JSON.stringify(c)).join(",");
 
   const L = [];
   L.push("-- This file was protected using Prince Obfuscator");
-  L.push("local " + N.a + '="' + alphaEsc + '"');
-  L.push("local " + N.k + "={" + keyExpr + "}");
+  L.push("local " + N.a + '="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"');
+  L.push("local " + N.k + "={" + keyLua + "}");
   L.push("local " + N.p + "={" + chunksLua + "}");
-  L.push("local " + N.q + "={" + invLua + "}");
-  L.push("local function " + N.d + "(s)");
-  L.push("  local map={}");
-  L.push("  for i=1,#" + N.a + " do map[string.sub(" + N.a + ",i,i)]=i-1 end");
-  L.push('  s=string.gsub(s,"[^"..' + N.a + '.."=]","")');
-  L.push("  local out={} local u=1");
-  L.push("  for i=1,#s,4 do");
-  L.push("    local b1=map[string.sub(s,i,i)]or 0");
-  L.push("    local b2=map[string.sub(s,i+1,i+1)]or 0");
-  L.push("    local b3=map[string.sub(s,i+2,i+2)]or 0");
-  L.push("    local b4=map[string.sub(s,i+3,i+3)]or 0");
-  L.push("    local n=bit32.bor(bit32.lshift(b1,18),bit32.lshift(b2,12),bit32.lshift(b3,6),b4)");
-  L.push("    out[u]=string.char(bit32.band(bit32.rshift(n,16),255)) u=u+1");
-  L.push('    if string.sub(s,i+2,i+2)~="=" then out[u]=string.char(bit32.band(bit32.rshift(n,8),255)) u=u+1 end');
-  L.push('    if string.sub(s,i+3,i+3)~="=" then out[u]=string.char(bit32.band(n,255)) u=u+1 end');
-  L.push("  end");
-  L.push("  return table.concat(out)");
+  L.push("local function " + N.d + "(data)");
+  L.push("  local b=" + N.a);
+  L.push("  data=string.gsub(data,'[^'..b..'=]','')");
+  L.push("  return (data:gsub('.',function(x)");
+  L.push("    if x=='=' then return '' end");
+  L.push("    local r,f='',(b:find(x)-1)");
+  L.push("    for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and '1' or '0') end");
+  L.push("    return r");
+  L.push("  end):gsub('%d%d%d?%d?%d?%d?%d?%d?',function(x)");
+  L.push("    if #x~=8 then return '' end");
+  L.push("    local c=0");
+  L.push("    for i=1,8 do c=c+(x:sub(i,i)=='1' and 2^(8-i) or 0) end");
+  L.push("    return string.char(c)");
+  L.push("  end))");
   L.push("end");
-  
-  L.push("local function " + N.w + "() local z=0 for _=1,2 do z=bit32.bxor(z,#" + N.a + ") end return z<0 end");
-  L.push("local function " + N.v + "()");
-  L.push("  if " + N.w + "() then return \"\" end");
-  L.push("  local o={}");
-  L.push("  for i=1,#" + N.q + " do o[i]=" + N.p + "[" + N.q + "[i]+1] end");
-  L.push("  return table.concat(o)");
-  L.push("end");
-  L.push("local " + N.b + "=" + N.v + "()");
-  L.push("local " + N.x + "=" + N.d + "(" + N.b + ")");
-  
-  L.push("local " + N.o + "={} local len=#" + N.x);
-  L.push("for i=1,len,2 do");
-  L.push("  if i+1<=len then " + N.o + "[i]=string.sub(" + N.x + ",i+1,i+1) " + N.o + "[i+1]=string.sub(" + N.x + ",i,i) else " + N.o + "[i]=string.sub(" + N.x + ",i,i) end");
-  L.push("end");
-  L.push("local " + N.r + "=table.concat(" + N.o + ")");
-  L.push("local " + N.f + "={}");
-  L.push("for i=1,#" + N.r + " do");
-  L.push("  local c=string.byte(" + N.r + ",i)");
+  L.push("local " + N.x + "=" + N.d + "(table.concat(" + N.p + "))");
+  L.push("local " + N.o + "={}");
+  L.push("for i=1,#" + N.x + " do");
+  L.push("  local c=string.byte(" + N.x + ",i)");
   L.push("  local kb=" + N.k + "[((i-1)%#" + N.k + ")+1]");
-  L.push("  " + N.f + "[i]=string.char(bit32.bxor(c,bit32.band(kb,255),bit32.band(i*31+17,255)))");
+  L.push("  " + N.o + "[i]=string.char(bit32.bxor(c,kb,bit32.band(i*31+17,255)))");
   L.push("end");
-  L.push("local " + N.s + "=table.concat(" + N.f + ")");
+  L.push("local " + N.s + "=table.concat(" + N.o + ")");
   L.push("local " + N.t + "=(loadstring or load)(" + N.s + ")");
   L.push('if not ' + N.t + ' then error("Prince Obfuscator: load failed",0) end');
-  L.push("return " + N.t);  // return function so loadstring(src)() works
+  L.push("return " + N.t);
   L.push("");
   return L.join("\n");
 }
@@ -6794,7 +6754,7 @@ if (interaction.commandName === "say") {
           return;
         }
         try {
-          await interaction.editReply({ content: "### Obfuscating...\n⏳ Processing..." }).catch(() => {});
+          await interaction.editReply({ content: "⏳ Obfuscating...\nProcessing..." }).catch(() => {});
           let content = null;
           for (const u of [...new Set([fileAtt.url, fileAtt.proxyURL, fileAtt.proxy_url].filter(Boolean))]) {
             try {
@@ -6812,10 +6772,21 @@ if (interaction.commandName === "say") {
           const out = obfuscateLuaHtml(content);
           const outName = "obfuscated.html";
           const att = new AttachmentBuilder(Buffer.from(out, "utf8"), { name: outName });
-          const body =
-            "### Obfuscated\n" +
-            "Open the file in a browser → only shows the whitelist page.\n" +
-            "Execute the same file in-game → script still runs.";
+          let rawUrl = null;
+          try {
+            rawUrl = await uploadToPastefy(outName, out);
+          } catch (pe) {
+            console.warn("⚠️ obfuscate pastefy:", pe.message);
+          }
+          const ls = rawUrl ? ('loadstring(game:HttpGet("' + rawUrl + '"))()') : null;
+          let textBody = "### Obfuscated\n";
+          if (ls) {
+            textBody +=
+              "**PC COPY:**\n```lua\n" + ls + "\n```\n\n" +
+              "**MOBILE COPY:**\n`" + ls + "`";
+          } else {
+            textBody += "Pastefy upload failed — use the file below.\nOpen in browser → whitelist page. Execute file in-game → runs.";
+          }
           await interaction.editReply({
             flags: IS_COMPONENTS_V2,
             files: [att],
@@ -6823,13 +6794,16 @@ if (interaction.commandName === "say") {
               type: 17,
               accent_color: RENAME_V2_ACCENT,
               components: [
-                { type: 10, content: body },
+                { type: 10, content: textBody.slice(0, 3900) },
                 { type: 14, divider: true, spacing: SEPARATOR_SPACING_SMALL },
                 { type: 13, file: { url: "attachment://" + outName } }
               ]
             }]
           }).catch(async () => {
-            await interaction.editReply({ content: "✅ Obfuscated.", files: [att] }).catch(() => {});
+            await interaction.editReply({
+              content: ls ? ("✅ Obfuscated\n```lua\n" + ls + "\n```") : "✅ Obfuscated.",
+              files: [att]
+            }).catch(() => {});
           });
         } catch (e) {
           await interaction.editReply({ content: "❌ " + String(e.message || e).slice(0, 150) }).catch(() => {});
