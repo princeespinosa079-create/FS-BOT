@@ -4905,7 +4905,7 @@ function obfuscateLua(source) {
     return s;
   };
 
-  // Layer 1: pair-swap bytes
+  // 1) pair swap
   const plain = Buffer.from(code, "utf8");
   const swapped = Buffer.from(plain);
   for (let i = 0; i + 1 < swapped.length; i += 2) {
@@ -4914,7 +4914,7 @@ function obfuscateLua(source) {
     swapped[i + 1] = t;
   }
 
-  // Layer 2: multi-key XOR stream
+  // 2) dual-key XOR — indices ALWAYS 0-based in mix
   const keyA = Buffer.alloc(32);
   const keyB = Buffer.alloc(16);
   crypto.randomFillSync(keyA);
@@ -4926,11 +4926,11 @@ function obfuscateLua(source) {
   for (let i = 0; i < swapped.length; i++) {
     const ka = keyA[i % keyA.length];
     const kb = keyB[i % keyB.length];
-    const mix = ((i * 131) + (i >> 3) * 17 + 89) & 0xff;
+    const mix = ((i * 131) + ((i >> 3) * 17) + 89) & 0xff;
     enc[i] = swapped[i] ^ ka ^ kb ^ mix;
   }
 
-  // Layer 3: hex + shuffled chunks
+  // 3) hex + shuffled chunks
   const hex = enc.toString("hex");
   const CHUNK = 96;
   const chunks = [];
@@ -4941,14 +4941,15 @@ function obfuscateLua(source) {
     const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
   }
   const shuffled = order.map((oi) => chunks[oi]);
+  // inv[j] = position in shuffled that holds original chunk j (0-based)
   const inv = new Array(order.length);
   for (let i = 0; i < order.length; i++) inv[order[i]] = i;
 
   const N = {
     xor: rndName(), kA: rndName(), kB: rndName(), p: rndName(), inv: rndName(),
-    d: rndName(), x: rndName(), o: rndName(), s: rndName(), t: rndName(),
-    st: rndName(), vm: rndName(), a: rndName(), b: rndName(), c: rndName(),
-    i: rndName(), n: rndName(), tmp: rndName(), j: rndName()
+    x: rndName(), s: rndName(), t: rndName(), st: rndName(),
+    a: rndName(), b: rndName(), c: rndName(), i: rndName(), n: rndName(),
+    tmp: rndName(), o: rndName()
   };
 
   const keyALua = [...keyA].join(",");
@@ -4956,13 +4957,12 @@ function obfuscateLua(source) {
   const chunksLua = shuffled.map((c) => JSON.stringify(c)).join(",");
   const invLua = inv.join(",");
 
-  // VM-style state machine loader (harder to follow than linear decode)
   const L = [];
   L.push("-- This file was protected using Prince Obfuscator");
   L.push("return(function()");
   L.push("local " + N.st + "=0");
   L.push("local " + N.kA + "," + N.kB + "," + N.p + "," + N.inv + "," + N.x + "," + N.s + "," + N.t);
-  L.push("local " + N.a + "," + N.b + "," + N.c + "," + N.i + "," + N.n + "," + N.tmp + "," + N.j + "," + N.o);
+  L.push("local " + N.a + "," + N.b + "," + N.c + "," + N.i + "," + N.n + "," + N.tmp + "," + N.o);
   L.push("local function " + N.xor + "(a,b)");
   L.push("  a=a%256;b=b%256");
   L.push("  local r,p=0,1");
@@ -4974,7 +4974,6 @@ function obfuscateLua(source) {
   L.push("  return r");
   L.push("end");
   L.push("while true do");
-  // state 0: Delta gate
   L.push("if " + N.st + "==0 then");
   L.push("  local ok,name=pcall(function()");
   L.push("    if identifyexecutor then return tostring(identifyexecutor()) end");
@@ -4986,20 +4985,17 @@ function obfuscateLua(source) {
   L.push("  if not d then pcall(function() local g=getgenv and getgenv() if g and (g.Delta or g.delta or g.DELTA) then d=true end end) end");
   L.push('  if not d then error("Prince Obfuscator: Delta only (mobile)",0) end');
   L.push("  " + N.st + "=1");
-  // state 1: init tables
   L.push("elseif " + N.st + "==1 then");
   L.push("  " + N.kA + "={" + keyALua + "}");
   L.push("  " + N.kB + "={" + keyBLua + "}");
   L.push("  " + N.p + "={" + chunksLua + "}");
   L.push("  " + N.inv + "={" + invLua + "}");
   L.push("  " + N.st + "=2");
-  // state 2: unshuffle chunks
   L.push("elseif " + N.st + "==2 then");
   L.push("  " + N.o + "={}");
   L.push("  for " + N.i + "=1,#" + N.inv + " do " + N.o + "[" + N.i + "]=" + N.p + "[" + N.inv + "[" + N.i + "]+1] end");
   L.push("  " + N.a + "=table.concat(" + N.o + ")");
   L.push("  " + N.st + "=3");
-  // state 3: hex decode
   L.push("elseif " + N.st + "==3 then");
   L.push("  " + N.o + "={}");
   L.push("  " + N.n + "=0");
@@ -5009,19 +5005,18 @@ function obfuscateLua(source) {
   L.push("  end");
   L.push("  " + N.x + "=table.concat(" + N.o + ")");
   L.push("  " + N.st + "=4");
-  // state 4: xor decrypt
   L.push("elseif " + N.st + "==4 then");
   L.push("  " + N.o + "={}");
   L.push("  for " + N.i + "=1,#" + N.x + " do");
+  L.push("    local zi=" + N.i + "-1");
   L.push("    " + N.b + "=string.byte(" + N.x + "," + N.i + ")");
-  L.push("    " + N.a + "=" + N.kA + "[((" + N.i + "-1)%#" + N.kA + ")+1]");
-  L.push("    " + N.c + "=" + N.kB + "[((" + N.i + "-1)%#" + N.kB + ")+1]");
-  L.push("    " + N.tmp + "=((" + N.i + "*131)+math.floor((" + N.i + "-1)/8)*17+89)%256");
+  L.push("    " + N.a + "=" + N.kA + "[(zi%#" + N.kA + ")+1]");
+  L.push("    " + N.c + "=" + N.kB + "[(zi%#" + N.kB + ")+1]");
+  L.push("    " + N.tmp + "=((zi*131)+math.floor(zi/8)*17+89)%256");
   L.push("    " + N.o + "[" + N.i + "]=string.char(" + N.xor + "(" + N.xor + "(" + N.xor + "(" + N.b + "," + N.a + ")," + N.c + ")," + N.tmp + "))");
   L.push("  end");
   L.push("  " + N.x + "=table.concat(" + N.o + ")");
   L.push("  " + N.st + "=5");
-  // state 5: unswap pairs
   L.push("elseif " + N.st + "==5 then");
   L.push("  " + N.o + "={}");
   L.push("  " + N.n + "=#" + N.x);
@@ -5035,16 +5030,10 @@ function obfuscateLua(source) {
   L.push("  end");
   L.push("  " + N.s + "=table.concat(" + N.o + ")");
   L.push("  " + N.st + "=6");
-  // state 6: load
   L.push("elseif " + N.st + "==6 then");
   L.push("  " + N.t + "=(loadstring or load)(" + N.s + ",\"=prince\")");
   L.push('  if type(' + N.t + ')~="function" then error("Prince Obfuscator: load failed",0) end');
   L.push("  return " + N.t);
-  // junk states (never reached from linear path but confuse static readers)
-  L.push("elseif " + N.st + "==7 then");
-  L.push("  " + N.st + "=0");
-  L.push("elseif " + N.st + "==8 then");
-  L.push("  " + N.tmp + "=(" + N.tmp + " or 0)+1; " + N.st + "=4");
   L.push("else");
   L.push("  " + N.st + "=0");
   L.push("end");
@@ -5053,6 +5042,7 @@ function obfuscateLua(source) {
   L.push("");
   return L.join("\n");
 }
+
 
 function wrapObfuscateAsHtmlSkin(obfCode) {
   // kept for compatibility — no longer used by /obfuscate
@@ -5373,7 +5363,11 @@ const commands = [
     .addAttachmentOption(o => o
       .setName("file")
       .setDescription("Attach a .txt, .lua, .luau file.")
-      .setRequired(true))
+      .setRequired(false))
+    .addStringOption(o => o
+      .setName("url")
+      .setDescription("Script URL (raw paste / github raw / etc).")
+      .setRequired(false))
     .toJSON(),
 
 ].map(c => c);
@@ -6801,18 +6795,9 @@ if (interaction.commandName === "say") {
 
       if (name === "obfuscate") {
         const fileAtt = interaction.options.getAttachment("file");
-        if (!fileAtt) {
-          await interaction.editReply({ content: "❌ attach a `.lua`, `.luau`, or `.txt` file." }).catch(() => {});
-          return;
-        }
-        const fname = String(fileAtt.name || "");
-        const ext = fname.split(".").pop()?.toLowerCase() || "";
-        if (!["lua", "luau", "txt"].includes(ext)) {
-          await interaction.editReply({ content: "❌ only `.lua`, `.luau`, or `.txt` files." }).catch(() => {});
-          return;
-        }
-        if (fileAtt.size > 5 * 1024 * 1024) {
-          await interaction.editReply({ content: "❌ max is **5MB**." }).catch(() => {});
+        const urlOpt = (interaction.options.getString("url") || "").trim();
+        if (!fileAtt && !urlOpt) {
+          await interaction.editReply({ content: "❌ attach a file **or** provide a `url`." }).catch(() => {});
           return;
         }
         try {
@@ -6826,17 +6811,43 @@ if (interaction.commandName === "say") {
           }).catch(() => {});
 
           let content = null;
-          for (const u of [...new Set([fileAtt.url, fileAtt.proxyURL, fileAtt.proxy_url].filter(Boolean))]) {
-            try {
-              const res = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0" }, redirect: "follow" });
-              if (res.ok) {
-                content = await res.text();
-                if (content && content.trim()) break;
-              }
-            } catch {}
+          if (fileAtt) {
+            const fname = String(fileAtt.name || "");
+            const ext = fname.split(".").pop()?.toLowerCase() || "";
+            if (!["lua", "luau", "txt"].includes(ext)) {
+              await interaction.editReply({ content: "❌ only `.lua`, `.luau`, or `.txt` files." }).catch(() => {});
+              return;
+            }
+            if (fileAtt.size > 5 * 1024 * 1024) {
+              await interaction.editReply({ content: "❌ max is **5MB**." }).catch(() => {});
+              return;
+            }
+            for (const u of [...new Set([fileAtt.url, fileAtt.proxyURL, fileAtt.proxy_url].filter(Boolean))]) {
+              try {
+                const res = await fetch(u, { headers: { "User-Agent": "Mozilla/5.0" }, redirect: "follow" });
+                if (res.ok) {
+                  content = await res.text();
+                  if (content && content.trim()) break;
+                }
+              } catch {}
+            }
+          } else {
+            let fetchUrl = urlOpt;
+            // strip loadstring wrappers if user pasted full loadstring
+            const m = fetchUrl.match(/https?:\/\/[^\s"'`\)\]]+/i);
+            if (m) fetchUrl = m[0];
+            // pastefy non-raw -> raw
+            fetchUrl = fetchUrl.replace(/^(https?:\/\/pastefy\.app\/[A-Za-z0-9]+)\/?$/i, "$1/raw");
+            const res = await fetch(fetchUrl, { headers: { "User-Agent": "Mozilla/5.0" }, redirect: "follow" });
+            if (!res.ok) {
+              await interaction.editReply({ content: "❌ could not fetch that URL (" + res.status + ")." }).catch(() => {});
+              return;
+            }
+            content = await res.text();
           }
+
           if (!content || !String(content).trim()) {
-            await interaction.editReply({ content: "❌ could not read that file." }).catch(() => {});
+            await interaction.editReply({ content: "❌ could not read script content." }).catch(() => {});
             return;
           }
 
