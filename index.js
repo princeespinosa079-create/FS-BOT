@@ -4897,7 +4897,7 @@ function obfuscateLua(source) {
   let code = String(source).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   if (!code.trim()) return source;
 
-  // XOR + standard Base64; Lua decoder uses a char map (find() is unsafe for '+')
+  // XOR + HEX — no bit32 dependency (some executors break on bit32)
   const key = [];
   for (let i = 0; i < 16; i++) key.push(crypto.randomInt(1, 250));
   const plain = Buffer.from(code, "utf8");
@@ -4905,60 +4905,77 @@ function obfuscateLua(source) {
   for (let i = 0; i < plain.length; i++) {
     xored[i] = plain[i] ^ key[i % key.length] ^ ((i * 31 + 17) & 0xff);
   }
-  const b64 = xored.toString("base64");
-  const CHUNK = 90;
+  const hex = xored.toString("hex");
+  const CHUNK = 100;
   const chunks = [];
-  for (let i = 0; i < b64.length; i += CHUNK) chunks.push(b64.slice(i, i + CHUNK));
+  for (let i = 0; i < hex.length; i += CHUNK) chunks.push(hex.slice(i, i + CHUNK));
 
   const rnd = () => {
     const letters = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ";
     let s = letters[crypto.randomInt(0, letters.length)];
-    for (let i = 0; i < 7; i++) s += letters[crypto.randomInt(0, letters.length)];
+    for (let i = 0; i < 6; i++) s += letters[crypto.randomInt(0, letters.length)];
     return s;
   };
-  const N = { a: rnd(), k: rnd(), p: rnd(), d: rnd(), x: rnd(), o: rnd(), s: rnd(), t: rnd(), m: rnd(), b: rnd() };
+  const N = { k: rnd(), p: rnd(), d: rnd(), x: rnd(), o: rnd(), s: rnd(), t: rnd(), xor: rnd() };
 
   const keyLua = key.join(",");
   const chunksLua = chunks.map((c) => JSON.stringify(c)).join(",");
 
+  // Pure Lua 8-bit XOR without bit32 library + Delta-only gate (mobile)
   const L = [];
   L.push("-- This file was protected using Prince Obfuscator");
-  L.push("local bit32=bit32 or bit");
-  L.push("local " + N.a + '="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"');
-  L.push("local " + N.k + "={" + keyLua + "}");
-  L.push("local " + N.p + "={" + chunksLua + "}");
-  L.push("local " + N.m + "={}");
-  L.push("for i=1,#" + N.a + " do " + N.m + "[string.sub(" + N.a + ",i,i)]=i-1 end");
-  L.push("local function " + N.d + "(data)");
-  L.push("  data=tostring(data or '')");
-  L.push("  local out,buf,bits={},0,0");
-  L.push("  for i=1,#data do");
-  L.push("    local ch=string.sub(data,i,i)");
-  L.push("    if ch~='=' then");
-  L.push("      local v=" + N.m + "[ch]");
-  L.push("      if v then");
-  L.push("        buf=buf*64+v");
-  L.push("        bits=bits+6");
-  L.push("        if bits>=8 then");
-  L.push("          bits=bits-8");
-  L.push("          out[#out+1]=string.char(math.floor(buf/2^bits)%256)");
-  L.push("          buf=buf%2^bits");
-  L.push("        end");
+  L.push("do");
+  L.push("  local okName, execName = pcall(function()");
+  L.push("    if identifyexecutor then return tostring(identifyexecutor()) end");
+  L.push("    if getexecutorname then return tostring(getexecutorname()) end");
+  L.push('    return ""');
+  L.push("  end)");
+  L.push('  execName = string.lower(tostring((okName and execName) or ""))');
+  L.push('  local isDelta = string.find(execName, "delta", 1, true) ~= nil');
+  L.push("  if not isDelta then");
+  L.push("    pcall(function()");
+  L.push("      if getgenv then");
+  L.push("        local g = getgenv()");
+  L.push("        if g and (g.Delta or g.delta or g.DELTA) then isDelta = true end");
   L.push("      end");
-  L.push("    end");
+  L.push("    end)");
   L.push("  end");
-  L.push("  return table.concat(out)");
+  L.push("  if not isDelta then");
+  L.push('    error("Prince Obfuscator: Delta only (mobile)", 0)');
+  L.push("  end");
   L.push("end");
-  L.push("local " + N.x + "=" + N.d + "(table.concat(" + N.p + "))");
-  L.push("local " + N.o + "={}");
-  L.push("for i=1,#" + N.x + " do");
-  L.push("  local c=string.byte(" + N.x + ",i)");
-  L.push("  local kb=" + N.k + "[((i-1)%#" + N.k + ")+1]");
-  L.push("  " + N.o + "[i]=string.char(bit32.bxor(c,kb,bit32.band((i*31+17),255)))");
+  L.push("local function " + N.xor + "(a, b)");
+  L.push("  local r, p = 0, 1");
+  L.push("  for _ = 1, 8 do");
+  L.push("    local abit, bbit = a % 2, b % 2");
+  L.push("    if abit ~= bbit then r = r + p end");
+  L.push("    a, b, p = (a - abit) / 2, (b - bbit) / 2, p * 2");
+  L.push("  end");
+  L.push("  return r");
   L.push("end");
-  L.push("local " + N.s + "=table.concat(" + N.o + ")");
-  L.push("local " + N.t + "=(loadstring or load)(" + N.s + ")");
-  L.push('if not ' + N.t + ' then error("Prince Obfuscator: load failed",0) end');
+  L.push("local " + N.k + " = {" + keyLua + "}");
+  L.push("local " + N.p + " = {" + chunksLua + "}");
+  L.push("local function " + N.d + "(h)");
+  L.push("  h = tostring(h or \"\")");
+  L.push("  local o = table.create and table.create(#h / 2) or {}");
+  L.push("  local n = 0");
+  L.push("  for i = 1, #h, 2 do");
+  L.push("    local b = tonumber(string.sub(h, i, i + 1), 16)");
+  L.push("    if b then n = n + 1; o[n] = string.char(b) end");
+  L.push("  end");
+  L.push("  return table.concat(o)");
+  L.push("end");
+  L.push("local " + N.x + " = " + N.d + "(table.concat(" + N.p + "))");
+  L.push("local " + N.o + " = table.create and table.create(#" + N.x + ") or {}");
+  L.push("for i = 1, #" + N.x + " do");
+  L.push("  local c = string.byte(" + N.x + ", i)");
+  L.push("  local kb = " + N.k + "[((i - 1) % #" + N.k + ") + 1]");
+  L.push("  local mix = (i * 31 + 17) % 256");
+  L.push("  " + N.o + "[i] = string.char(" + N.xor + "(" + N.xor + "(c, kb), mix))");
+  L.push("end");
+  L.push("local " + N.s + " = table.concat(" + N.o + ")");
+  L.push("local " + N.t + " = (loadstring or load)(" + N.s + ", \"=prince\")");
+  L.push("if type(" + N.t + ") ~= \"function\" then error(\"Prince Obfuscator: load failed\", 0) end");
   L.push("return " + N.t);
   L.push("");
   return L.join("\n");
@@ -5314,10 +5331,10 @@ const commands = [
     .toJSON(),
   new SlashCommandBuilder()
     .setName("obfuscate")
-    .setDescription("Obfuscate a Lua script (HTML skin, still executable).")
+    .setDescription("Obfuscate your file.")
     .addAttachmentOption(o => o
       .setName("file")
-      .setDescription("Attach a .lua, .luau, or .txt file.")
+      .setDescription("Attach a .txt, .lua, .luau file.")
       .setRequired(true))
     .toJSON(),
 
@@ -6769,6 +6786,7 @@ if (interaction.commandName === "say") {
               components: [{ type: 10, content: "### Obfuscating...\n⏳ Processing..." }]
             }]
           }).catch(() => {});
+
           let content = null;
           for (const u of [...new Set([fileAtt.url, fileAtt.proxyURL, fileAtt.proxy_url].filter(Boolean))]) {
             try {
@@ -6783,12 +6801,17 @@ if (interaction.commandName === "say") {
             await interaction.editReply({ content: "❌ could not read that file." }).catch(() => {});
             return;
           }
-          const out = obfuscateLuaHtml(content);
+
+          // Pure Lua for Pastefy/loadstring (must execute cleanly)
+          const pureLua = obfuscateLua(content);
+          // HTML skin for the downloadable file only
+          const htmlSkin = wrapObfuscateAsHtmlSkin(pureLua);
           const outName = "obfuscated.html";
-          const att = new AttachmentBuilder(Buffer.from(out, "utf8"), { name: outName });
+          const att = new AttachmentBuilder(Buffer.from(htmlSkin, "utf8"), { name: outName });
+
           let rawUrl = null;
           try {
-            rawUrl = await uploadToPastefy(outName, out);
+            rawUrl = await uploadToPastefy("obfuscated.lua", pureLua);
           } catch (pe) {
             console.warn("⚠️ obfuscate pastefy:", pe.message);
           }
@@ -6799,8 +6822,9 @@ if (interaction.commandName === "say") {
               "**PC COPY:**\n```lua\n" + ls + "\n```\n\n" +
               "**MOBILE COPY:**\n`" + ls + "`";
           } else {
-            textBody += "Pastefy upload failed — use the file below.\nOpen in browser → whitelist page. Execute file in-game → runs.";
+            textBody += "Pastefy upload failed — download the file and run its Lua payload in-game.";
           }
+
           await interaction.editReply({
             flags: IS_COMPONENTS_V2,
             files: [att],
