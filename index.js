@@ -4901,80 +4901,39 @@ function obfuscateLua(source) {
     const a = "abcdefghjkmnpqrstuvwxyz";
     const b = a + "ABCDEFGHJKMNPQRSTUVWXYZ";
     let s = a[crypto.randomInt(0, a.length)];
-    for (let i = 0; i < 8; i++) s += b[crypto.randomInt(0, b.length)];
+    for (let i = 0; i < 7; i++) s += b[crypto.randomInt(0, b.length)];
     return s;
   };
 
-  // 1) pair swap
+  // Simple reliable encode: XOR + HEX (no shuffle / no VM / no bit32)
+  const keyLen = 32;
+  const key = Buffer.alloc(keyLen);
+  crypto.randomFillSync(key);
+  for (let i = 0; i < keyLen; i++) if (key[i] === 0) key[i] = 1 + crypto.randomInt(0, 254);
+
   const plain = Buffer.from(code, "utf8");
-  const swapped = Buffer.from(plain);
-  for (let i = 0; i + 1 < swapped.length; i += 2) {
-    const t = swapped[i];
-    swapped[i] = swapped[i + 1];
-    swapped[i + 1] = t;
+  const enc = Buffer.alloc(plain.length);
+  for (let i = 0; i < plain.length; i++) {
+    enc[i] = plain[i] ^ key[i % keyLen] ^ ((i * 31 + 17) & 0xff);
   }
-
-  // 2) dual-key XOR — indices ALWAYS 0-based in mix
-  const keyA = Buffer.alloc(32);
-  const keyB = Buffer.alloc(16);
-  crypto.randomFillSync(keyA);
-  crypto.randomFillSync(keyB);
-  for (let i = 0; i < keyA.length; i++) if (keyA[i] === 0) keyA[i] = crypto.randomInt(1, 255);
-  for (let i = 0; i < keyB.length; i++) if (keyB[i] === 0) keyB[i] = crypto.randomInt(1, 255);
-
-  const enc = Buffer.alloc(swapped.length);
-  for (let i = 0; i < swapped.length; i++) {
-    const ka = keyA[i % keyA.length];
-    const kb = keyB[i % keyB.length];
-    const mix = ((i * 131) + ((i >> 3) * 17) + 89) & 0xff;
-    enc[i] = swapped[i] ^ ka ^ kb ^ mix;
-  }
-
-  // 3) hex + shuffled chunks
   const hex = enc.toString("hex");
-  const CHUNK = 96;
+  const CHUNK = 180;
   const chunks = [];
   for (let i = 0; i < hex.length; i += CHUNK) chunks.push(hex.slice(i, i + CHUNK));
-  const order = chunks.map((_, i) => i);
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(0, i + 1);
-    const tmp = order[i]; order[i] = order[j]; order[j] = tmp;
-  }
-  const shuffled = order.map((oi) => chunks[oi]);
-  // inv[j] = position in shuffled that holds original chunk j (0-based)
-  const inv = new Array(order.length);
-  for (let i = 0; i < order.length; i++) inv[order[i]] = i;
 
   const N = {
-    xor: rndName(), kA: rndName(), kB: rndName(), p: rndName(), inv: rndName(),
-    x: rndName(), s: rndName(), t: rndName(), st: rndName(),
-    a: rndName(), b: rndName(), c: rndName(), i: rndName(), n: rndName(),
-    tmp: rndName(), o: rndName()
+    k: rndName(), p: rndName(), d: rndName(), x: rndName(),
+    o: rndName(), s: rndName(), f: rndName(), i: rndName(), b: rndName(), n: rndName(),
+    xor: rndName()
   };
 
-  const keyALua = [...keyA].join(",");
-  const keyBLua = [...keyB].join(",");
-  const chunksLua = shuffled.map((c) => JSON.stringify(c)).join(",");
-  const invLua = inv.join(",");
+  const keyLua = [...key].join(",");
+  const chunksLua = chunks.map((c) => JSON.stringify(c)).join(",");
 
+  // Linear loader — runs the script inside loadstring(...)()
   const L = [];
   L.push("-- This file was protected using Prince Obfuscator");
-  L.push("return(function()");
-  L.push("local " + N.st + "=0");
-  L.push("local " + N.kA + "," + N.kB + "," + N.p + "," + N.inv + "," + N.x + "," + N.s + "," + N.t);
-  L.push("local " + N.a + "," + N.b + "," + N.c + "," + N.i + "," + N.n + "," + N.tmp + "," + N.o);
-  L.push("local function " + N.xor + "(a,b)");
-  L.push("  a=a%256;b=b%256");
-  L.push("  local r,p=0,1");
-  L.push("  for _=1,8 do");
-  L.push("    local abit,bbit=a%2,b%2");
-  L.push("    if abit~=bbit then r=r+p end");
-  L.push("    a,b,p=(a-abit)/2,(b-bbit)/2,p*2");
-  L.push("  end");
-  L.push("  return r");
-  L.push("end");
-  L.push("while true do");
-  L.push("if " + N.st + "==0 then");
+  L.push("do");
   L.push("  local ok,name=pcall(function()");
   L.push("    if identifyexecutor then return tostring(identifyexecutor()) end");
   L.push("    if getexecutorname then return tostring(getexecutorname()) end");
@@ -4982,63 +4941,51 @@ function obfuscateLua(source) {
   L.push("  end)");
   L.push('  name=string.lower(tostring((ok and name) or ""))');
   L.push('  local d=string.find(name,"delta",1,true)~=nil');
-  L.push("  if not d then pcall(function() local g=getgenv and getgenv() if g and (g.Delta or g.delta or g.DELTA) then d=true end end) end");
+  L.push("  if not d then pcall(function()");
+  L.push("    local g=getgenv and getgenv()");
+  L.push("    if g and (g.Delta or g.delta or g.DELTA) then d=true end");
+  L.push("  end) end");
   L.push('  if not d then error("Prince Obfuscator: Delta only (mobile)",0) end');
-  L.push("  " + N.st + "=1");
-  L.push("elseif " + N.st + "==1 then");
-  L.push("  " + N.kA + "={" + keyALua + "}");
-  L.push("  " + N.kB + "={" + keyBLua + "}");
-  L.push("  " + N.p + "={" + chunksLua + "}");
-  L.push("  " + N.inv + "={" + invLua + "}");
-  L.push("  " + N.st + "=2");
-  L.push("elseif " + N.st + "==2 then");
-  L.push("  " + N.o + "={}");
-  L.push("  for " + N.i + "=1,#" + N.inv + " do " + N.o + "[" + N.i + "]=" + N.p + "[" + N.inv + "[" + N.i + "]+1] end");
-  L.push("  " + N.a + "=table.concat(" + N.o + ")");
-  L.push("  " + N.st + "=3");
-  L.push("elseif " + N.st + "==3 then");
-  L.push("  " + N.o + "={}");
-  L.push("  " + N.n + "=0");
-  L.push("  for " + N.i + "=1,#" + N.a + ",2 do");
-  L.push("    " + N.b + "=tonumber(string.sub(" + N.a + "," + N.i + "," + N.i + "+1),16)");
-  L.push("    if " + N.b + " then " + N.n + "=" + N.n + "+1 " + N.o + "[" + N.n + "]=string.char(" + N.b + ") end");
-  L.push("  end");
-  L.push("  " + N.x + "=table.concat(" + N.o + ")");
-  L.push("  " + N.st + "=4");
-  L.push("elseif " + N.st + "==4 then");
-  L.push("  " + N.o + "={}");
-  L.push("  for " + N.i + "=1,#" + N.x + " do");
-  L.push("    local zi=" + N.i + "-1");
-  L.push("    " + N.b + "=string.byte(" + N.x + "," + N.i + ")");
-  L.push("    " + N.a + "=" + N.kA + "[(zi%#" + N.kA + ")+1]");
-  L.push("    " + N.c + "=" + N.kB + "[(zi%#" + N.kB + ")+1]");
-  L.push("    " + N.tmp + "=((zi*131)+math.floor(zi/8)*17+89)%256");
-  L.push("    " + N.o + "[" + N.i + "]=string.char(" + N.xor + "(" + N.xor + "(" + N.xor + "(" + N.b + "," + N.a + ")," + N.c + ")," + N.tmp + "))");
-  L.push("  end");
-  L.push("  " + N.x + "=table.concat(" + N.o + ")");
-  L.push("  " + N.st + "=5");
-  L.push("elseif " + N.st + "==5 then");
-  L.push("  " + N.o + "={}");
-  L.push("  " + N.n + "=#" + N.x);
-  L.push("  for " + N.i + "=1," + N.n + ",2 do");
-  L.push("    if " + N.i + "+1<=" + N.n + " then");
-  L.push("      " + N.o + "[" + N.i + "]=string.sub(" + N.x + "," + N.i + "+1," + N.i + "+1)");
-  L.push("      " + N.o + "[" + N.i + "+1]=string.sub(" + N.x + "," + N.i + "," + N.i + ")");
-  L.push("    else");
-  L.push("      " + N.o + "[" + N.i + "]=string.sub(" + N.x + "," + N.i + "," + N.i + ")");
-  L.push("    end");
-  L.push("  end");
-  L.push("  " + N.s + "=table.concat(" + N.o + ")");
-  L.push("  " + N.st + "=6");
-  L.push("elseif " + N.st + "==6 then");
-  L.push("  " + N.t + "=(loadstring or load)(" + N.s + ",\"=prince\")");
-  L.push('  if type(' + N.t + ')~="function" then error("Prince Obfuscator: load failed",0) end');
-  L.push("  return " + N.t);
-  L.push("else");
-  L.push("  " + N.st + "=0");
   L.push("end");
+  L.push("local function " + N.xor + "(a,b)");
+  L.push("  a = a % 256");
+  L.push("  b = b % 256");
+  L.push("  local r, p = 0, 1");
+  L.push("  for _ = 1, 8 do");
+  L.push("    local abit = a % 2");
+  L.push("    local bbit = b % 2");
+  L.push("    if abit ~= bbit then r = r + p end");
+  L.push("    a = (a - abit) / 2");
+  L.push("    b = (b - bbit) / 2");
+  L.push("    p = p * 2");
+  L.push("  end");
+  L.push("  return r");
   L.push("end");
-  L.push("end)()");
+  L.push("local " + N.k + " = {" + keyLua + "}");
+  L.push("local " + N.p + " = {" + chunksLua + "}");
+  L.push("local " + N.x + " = table.concat(" + N.p + ")");
+  L.push("local " + N.o + " = {}");
+  L.push("local " + N.n + " = 0");
+  L.push("for " + N.i + " = 1, #" + N.x + ", 2 do");
+  L.push("  " + N.b + " = tonumber(string.sub(" + N.x + ", " + N.i + ", " + N.i + " + 1), 16)");
+  L.push("  if " + N.b + " then");
+  L.push("    " + N.n + " = " + N.n + " + 1");
+  L.push("    " + N.o + "[" + N.n + "] = string.char(" + N.b + ")");
+  L.push("  end");
+  L.push("end");
+  L.push("local " + N.s + " = table.concat(" + N.o + ")");
+  L.push(N.o + " = {}");
+  L.push("for " + N.i + " = 1, #" + N.s + " do");
+  L.push("  local zi = " + N.i + " - 1");
+  L.push("  local c = string.byte(" + N.s + ", " + N.i + ")");
+  L.push("  local kb = " + N.k + "[(zi % #" + N.k + ") + 1]");
+  L.push("  local mix = ((zi * 31) + 17) % 256");
+  L.push("  " + N.o + "[" + N.i + "] = string.char(" + N.xor + "(" + N.xor + "(c, kb), mix))");
+  L.push("end");
+  L.push(N.s + " = table.concat(" + N.o + ")");
+  L.push("local " + N.f + " = (loadstring or load)(" + N.s + ")");
+  L.push("if type(" + N.f + ") ~= \"function\" then error(\"Prince Obfuscator: load failed\", 0) end");
+  L.push("return " + N.f);
   L.push("");
   return L.join("\n");
 }
