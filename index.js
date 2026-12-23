@@ -4901,72 +4901,82 @@ function obfuscateLua(source) {
     const a = "abcdefghjkmnpqrstuvwxyz";
     const b = a + "ABCDEFGHJKMNPQRSTUVWXYZ";
     let s = a[crypto.randomInt(0, a.length)];
-    for (let i = 0; i < 7; i++) s += b[crypto.randomInt(0, b.length)];
+    for (let i = 0; i < 8; i++) s += b[crypto.randomInt(0, b.length)];
     return s;
   };
 
-  // Encode: byte XOR with key + position, store as HEX in ordered chunks.
-  // Decode uses bit32.bxor (Delta has bit32) — no pure-lua bit math.
-  const KEY_LEN = 24;
-  const key = [];
-  for (let i = 0; i < KEY_LEN; i++) key.push(1 + crypto.randomInt(0, 254));
+  // Multi-layer: XOR(key1) -> XOR(key2+pos) -> HEX chunks (ordered)
+  // Decoder works on ALL executors (bit32/bit/pure fallback). No Delta lock.
+  const k1 = [];
+  const k2 = [];
+  for (let i = 0; i < 32; i++) k1.push(1 + crypto.randomInt(0, 254));
+  for (let i = 0; i < 16; i++) k2.push(1 + crypto.randomInt(0, 254));
 
   const plain = Buffer.from(code, "utf8");
   const enc = Buffer.alloc(plain.length);
   for (let i = 0; i < plain.length; i++) {
-    enc[i] = plain[i] ^ key[i % KEY_LEN] ^ ((i * 13 + 37) & 0xff);
+    let b = plain[i] ^ k1[i % k1.length];
+    b = b ^ k2[i % k2.length] ^ ((i * 17 + 91) & 0xff);
+    enc[i] = b;
   }
   const hex = enc.toString("hex");
-  const CHUNK = 200;
+  const CHUNK = 160;
   const chunks = [];
   for (let i = 0; i < hex.length; i += CHUNK) chunks.push(hex.slice(i, i + CHUNK));
 
   const N = {
-    k: rndName(), p: rndName(), h: rndName(), b: rndName(),
-    s: rndName(), t: rndName(), i: rndName(), c: rndName(),
-    n: rndName(), o: rndName(), m: rndName()
+    k1: rndName(), k2: rndName(), p: rndName(), h: rndName(),
+    o: rndName(), s: rndName(), f: rndName(), i: rndName(),
+    n: rndName(), b: rndName(), x: rndName(), xor: rndName()
   };
-
-  const keyLua = key.join(",");
-  const chunksLua = chunks.map((c) => JSON.stringify(c)).join(",");
 
   const L = [];
   L.push("-- This file was protected using Prince Obfuscator");
-  L.push("do");
-  L.push("  local _ok,_nm=pcall(function()");
-  L.push("    if identifyexecutor then return tostring(identifyexecutor()) end");
-  L.push("    if getexecutorname then return tostring(getexecutorname()) end");
-  L.push('    return ""');
-  L.push("  end)");
-  L.push('  _nm=string.lower(tostring((_ok and _nm) or ""))');
-  L.push('  local _d=string.find(_nm,"delta",1,true)~=nil');
-  L.push("  if not _d then pcall(function() local g=getgenv and getgenv() if g and (g.Delta or g.delta or g.DELTA) then _d=true end end) end");
-  L.push('  if not _d then error("Prince Obfuscator: Delta only (mobile)",0) end');
+  // XOR helper: bit32 > bit > pure 8-bit
+  L.push("local function " + N.xor + "(a, b)");
+  L.push("  a = a % 256; b = b % 256");
+  L.push("  if bit32 and bit32.bxor then return bit32.bxor(a, b) % 256 end");
+  L.push("  if bit and bit.bxor then return bit.bxor(a, b) % 256 end");
+  L.push("  local r, p = 0, 1");
+  L.push("  for _ = 1, 8 do");
+  L.push("    local abit, bbit = a % 2, b % 2");
+  L.push("    if abit ~= bbit then r = r + p end");
+  L.push("    a = math.floor((a - abit) / 2)");
+  L.push("    b = math.floor((b - bbit) / 2)");
+  L.push("    p = p * 2");
+  L.push("  end");
+  L.push("  return r");
   L.push("end");
-  L.push("local bit32=bit32");
-  L.push('if type(bit32)~="table" or type(bit32.bxor)~="function" then error("Prince Obfuscator: bit32 required",0) end');
-  L.push("local " + N.k + "={" + keyLua + "}");
-  L.push("local " + N.p + "={" + chunksLua + "}");
-  L.push("local " + N.h + "=table.concat(" + N.p + ")");
-  L.push("local " + N.o + "={}");
-  L.push("local " + N.n + "=0");
-  L.push("for " + N.i + "=1,#" + N.h + ",2 do");
-  L.push("  local " + N.c + "=tonumber(string.sub(" + N.h + "," + N.i + "," + N.i + "+1),16)");
-  L.push("  if " + N.c + " then " + N.n + "=" + N.n + "+1 " + N.o + "[" + N.n + "]=string.char(" + N.c + ") end");
+  L.push("local " + N.k1 + " = {" + k1.join(",") + "}");
+  L.push("local " + N.k2 + " = {" + k2.join(",") + "}");
+  L.push("local " + N.p + " = {" + chunks.map(c => JSON.stringify(c)).join(",") + "}");
+  L.push("local " + N.h + " = table.concat(" + N.p + ")");
+  L.push("local " + N.o + " = {}");
+  L.push("local " + N.n + " = 0");
+  L.push("for " + N.i + " = 1, #" + N.h + ", 2 do");
+  L.push("  " + N.b + " = tonumber(string.sub(" + N.h + ", " + N.i + ", " + N.i + " + 1), 16)");
+  L.push("  if " + N.b + " then");
+  L.push("    " + N.n + " = " + N.n + " + 1");
+  L.push("    " + N.o + "[" + N.n + "] = string.char(" + N.b + ")");
+  L.push("  end");
   L.push("end");
-  L.push("local " + N.b + "=table.concat(" + N.o + ")");
-  L.push(N.o + "={}");
-  L.push("for " + N.i + "=1,#" + N.b + " do");
-  L.push("  local zi=" + N.i + "-1");
-  L.push("  local byte=string.byte(" + N.b + "," + N.i + ")");
-  L.push("  local kb=" + N.k + "[(zi%#" + N.k + ")+1]");
-  L.push("  local mix=(zi*13+37)%256");
-  L.push("  " + N.o + "[" + N.i + "]=string.char(bit32.bxor(byte,kb,mix))");
+  L.push("local " + N.x + " = table.concat(" + N.o + ")");
+  L.push(N.o + " = {}");
+  L.push("for " + N.i + " = 1, #" + N.x + " do");
+  L.push("  local zi = " + N.i + " - 1");
+  L.push("  local byte = string.byte(" + N.x + ", " + N.i + ")");
+  L.push("  local a = " + N.k1 + "[(zi % #" + N.k1 + ") + 1]");
+  L.push("  local c = " + N.k2 + "[(zi % #" + N.k2 + ") + 1]");
+  L.push("  local mix = (zi * 17 + 91) % 256");
+  L.push("  -- reverse of encode: first undo k2+mix, then k1");
+  L.push("  byte = " + N.xor + "(byte, " + N.xor + "(c, mix))");
+  L.push("  byte = " + N.xor + "(byte, a)");
+  L.push("  " + N.o + "[" + N.i + "] = string.char(byte)");
   L.push("end");
-  L.push("local " + N.s + "=table.concat(" + N.o + ")");
-  L.push("local " + N.t + "=(loadstring or load)(" + N.s + ")");
-  L.push('if type(' + N.t + ')~="function" then error("Prince Obfuscator: load failed",0) end');
-  L.push("return " + N.t);
+  L.push("local " + N.s + " = table.concat(" + N.o + ")");
+  L.push("local " + N.f + " = (loadstring or load)(" + N.s + ")");
+  L.push("if type(" + N.f + ") ~= \"function\" then error(\"Prince Obfuscator: load failed\", 0) end");
+  L.push("return " + N.f);
   L.push("");
   return L.join("\n");
 }
@@ -7896,30 +7906,70 @@ if (/^\.clean(?:\s|$)/i.test(txt)) {
       if (!perm.silent && perm.reason) replyUser(msg, perm.reason).catch(() => {}); return;
     }
     if (!msg.reference?.messageId) {
-      await sendInputErrorV2(msg, "**Tips:**\n- Reply to a message that has a `.lua` / `.luau` / `.txt` file.").catch(() => {});
+      await sendInputErrorV2(msg, "**Tips:**\n- Reply to a message (or forward) that has a `.lua` / `.luau` / `.txt` file.").catch(() => {});
       return;
     }
-    let replied = null;
-    try {
-      replied = await msg.channel.messages.fetch(msg.reference.messageId);
-    } catch {
-      await sendInputErrorV2(msg, "**Tips:**\n- Could not fetch the replied message.").catch(() => {});
-      return;
-    }
-    if (!replied) {
-      await sendInputErrorV2(msg, "**Tips:**\n- Could not fetch the replied message.").catch(() => {});
-      return;
-    }
-    const scriptExt = /\.(lua|luau|txt)$/i;
-    const allAtt = [...(replied.attachments?.values?.() || replied.attachments || [])];
-    const scripts = allAtt.filter(a => scriptExt.test(String(a.name || a.filename || "")));
-    const otherAtt = allAtt.filter(a => !scriptExt.test(String(a.name || a.filename || "")));
+
+    // Scripts from reply / forward / V2 snapshot
+    let scripts = await getScriptAttachmentsFromMsgOrReply(msg);
+    scripts = (scripts || []).filter(a => {
+      const n = String(a.name || a.filename || "").toLowerCase();
+      return n.endsWith(".lua") || n.endsWith(".luau") || n.endsWith(".txt");
+    });
     if (!scripts.length) {
-      await sendInputErrorV2(msg, "**Tips:**\n- Replied message needs a `.lua`, `.luau`, or `.txt` file.").catch(() => {});
+      // broader pull
+      const any = await attachmentsFromMsgOrReply(msg, null);
+      scripts = (any || []).filter(a => {
+        const n = String(a.name || a.filename || "").toLowerCase();
+        return n.endsWith(".lua") || n.endsWith(".luau") || n.endsWith(".txt");
+      });
+    }
+    if (!scripts.length) {
+      await sendInputErrorV2(msg, "**Tips:**\n- Reply / forward a message that has a `.lua`, `.luau`, or `.txt` file.").catch(() => {});
       return;
     }
+
+    // Source message (for text + non-script files)
+    let replied = null;
+    try { replied = await fetchRepliedMessage(msg); } catch {}
+    let raw = null;
     try {
-      const cleanedFiles = [];
+      const chId = msg.reference.channelId || msg.channel?.id;
+      raw = await fetchMessageRaw(chId, msg.reference.messageId);
+    } catch {}
+
+    let textContent = "";
+    if (replied?.content) textContent = String(replied.content);
+    if (!textContent && raw?.content) textContent = String(raw.content);
+    // forwarded snapshot text
+    if (!textContent && raw) {
+      const snaps = raw.message_snapshots || raw.messageSnapshots || [];
+      for (const s of snaps) {
+        const body = s?.message?.content || s?.content || "";
+        if (body) { textContent = String(body); break; }
+      }
+    }
+
+    // All attachments on the source message (images etc.)
+    let allAtt = [];
+    try {
+      allAtt = await attachmentsFromMsgOrReply(msg, null);
+    } catch {}
+    if (!allAtt.length && replied) {
+      try { allAtt = collectMessageAttachments(replied) || []; } catch {}
+    }
+    if (!allAtt.length && raw) {
+      try { allAtt = attachmentsFromRawMessage(raw) || []; } catch {}
+    }
+
+    const isScriptName = (n) => {
+      n = String(n || "").toLowerCase();
+      return n.endsWith(".lua") || n.endsWith(".luau") || n.endsWith(".txt");
+    };
+    const others = (allAtt || []).filter(a => !isScriptName(a.name || a.filename));
+
+    try {
+      const outFiles = [];
       for (const att of scripts) {
         let body = null;
         for (const u of [...new Set([att.url, att.proxyURL, att.proxy_url].filter(Boolean))]) {
@@ -7934,14 +7984,13 @@ if (/^\.clean(?:\s|$)/i.test(txt)) {
         if (!body) continue;
         const cleaned = cleanLuaScript(body);
         const name = String(att.name || att.filename || "script.lua");
-        cleanedFiles.push(new AttachmentBuilder(Buffer.from(cleaned, "utf8"), { name }));
+        outFiles.push(new AttachmentBuilder(Buffer.from(cleaned, "utf8"), { name }));
       }
-      if (!cleanedFiles.length) {
+      if (!outFiles.length) {
         await sendInputErrorV2(msg, "**Tips:**\n- Could not read the script file(s).").catch(() => {});
         return;
       }
-      // keep non-script attachments (images etc.) by re-fetching buffers
-      for (const att of otherAtt) {
+      for (const att of others) {
         try {
           const u = att.url || att.proxyURL || att.proxy_url;
           if (!u) continue;
@@ -7949,21 +7998,26 @@ if (/^\.clean(?:\s|$)/i.test(txt)) {
           if (!res.ok) continue;
           const buf = Buffer.from(await res.arrayBuffer());
           const name = String(att.name || att.filename || "file");
-          cleanedFiles.push(new AttachmentBuilder(buf, { name }));
+          outFiles.push(new AttachmentBuilder(buf, { name }));
         } catch {}
       }
-      const payload = {
-        content: replied.content || undefined,
-        files: cleanedFiles
-      };
-      // try delete old message first
-      try { await replied.delete(); } catch {}
+
+      // Delete original (reply/forward source)
       try {
-        await msg.channel.send(payload);
-      } catch (e) {
-        // fallback without content if embeds-only failed
-        await msg.channel.send({ files: cleanedFiles }).catch(() => {});
-      }
+        if (replied?.deletable) await replied.delete();
+        else if (replied?.delete) await replied.delete().catch(() => {});
+        else {
+          const chId = msg.reference.channelId || msg.channel?.id;
+          await fetch(`https://discord.com/api/v10/channels/${chId}/messages/${msg.reference.messageId}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bot ${TOKEN}` }
+          }).catch(() => {});
+        }
+      } catch {}
+
+      const payload = { files: outFiles };
+      if (textContent && textContent.trim()) payload.content = textContent.slice(0, 2000);
+      await msg.channel.send(payload);
       try { await msg.delete(); } catch {}
     } catch (e) {
       await sendInputErrorV2(msg, "Failed: " + String(e.message || e).slice(0, 120)).catch(() => {});
